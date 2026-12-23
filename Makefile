@@ -518,7 +518,7 @@ LIBVER_GEN := $(GEN_DIR)/ghoti.io/$(PROJECT)/libver_gen.h
 # make BRANCH=-dev - takes effect. Keying the rule on the Makefile's timestamp
 # alone left the previous token and version baked into the build, and nothing
 # said so.
-.PHONY: force-libver
+.PHONY: help force-libver
 force-libver:
 
 $(LIBVER_GEN): force-libver
@@ -1474,3 +1474,8 @@ $(FUZZ_FLAGS_STAMP): force-flags
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(FUZZ_CC) $(FUZZ_CXX) $(FUZZ_SAN) $(FUZZ_LIB_FLAGS) $(FUZZ_BIN_FLAGS) $(INCLUDE) $(CUTIL_LIBS)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
+
+help: ## Display this help
+# Scan only this makefile: $(MAKEFILE_LIST) also names every generated .d file
+# once the project has been built.
+	@grep -E '^[ a-zA-Z_-]+:.*?## .*$$' $(firstword $(MAKEFILE_LIST)) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "%-22s %s\n", $$1, $$2}' | sed "s/(SUITE)/$(SUITE)/g; s/(PROJECT)/$(PROJECT)/g; s/(BRANCH)/$(BRANCH)/g"
