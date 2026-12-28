@@ -284,7 +284,7 @@ inline bool KnownIdent(const std::string & s) {
       "dss_record", "dss_seq", "dss_outbox", "dss_outbox_id", "dss_w", "ns",
       "rkey", "last", "kept", "stream", "fmt", "lease", "fails", "parked",
       /* story S6a2 */
-      "lang", "langs",
+      "lang", "langs", "srclang", "srev",
       /* story S11 */
       "stamp"};
   if (fixed.count(s) != 0) {

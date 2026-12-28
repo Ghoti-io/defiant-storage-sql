@@ -371,15 +371,15 @@ static GDEFSTOR_Result type_name(Cx * c, uint32_t tno, char ** out,
 
 /* ---- entities ------------------------------------------------------------- */
 
-/* "SELECT e.rid, e.pid, e.creator, e.created, e.rev, e.last_item, n.pub,
- * n.del FROM tN_e a0 JOIN tN_n a1 ON a1.rid = a0.rid" */
+/* "SELECT e.rid, e.pid, e.creator, e.created, e.rev, e.last_item, e.srclang,
+ * n.pub, n.del FROM tN_e a0 JOIN tN_n a1 ON a1.rid = a0.rid" */
 static void entity_select(Sb * sb, uint32_t tno) {
   static const char * const e_cols[] = {"rid", "pid", "creator", "created",
-      "rev", "last_item"};
+      "rev", "last_item", "srclang"};
   char t[GDEFSSQL_NAME_CAP];
   size_t i;
   gdefssql_sb_kw(sb, "SELECT ");
-  for (i = 0; i < 6; i++) {
+  for (i = 0; i < 7; i++) {
     gdefssql_sb_col(sb, "a0", e_cols[i]);
     gdefssql_sb_kw(sb, ", ");
   }
@@ -432,10 +432,15 @@ static GDEFSTOR_Result entity_read(St * s, const char * type, size_t type_len,
     rc = gdefssql_st_int(s, 5, &v[5], NULL);
   }
   if (rc == GDEFSTOR_OK) {
-    rc = gdefssql_st_int(s, 6, &v[1], NULL);
+    rc = gdefssql_st_bytes(s, 6, GDEFSSQL_DATUM_TEXT, &p, &n, NULL);
+    e->source_language = p == NULL ? "" : (const char *)p;
+    e->source_language_len = n;
   }
   if (rc == GDEFSTOR_OK) {
-    rc = gdefssql_st_int(s, 7, &v[2], NULL);
+    rc = gdefssql_st_int(s, 7, &v[1], NULL);
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefssql_st_int(s, 8, &v[2], NULL);
   }
   if (rc != GDEFSTOR_OK) {
     return rc;
@@ -517,7 +522,7 @@ static GDEFSTOR_Result visit_items(Cx * c, uint32_t tno,
   GDEFSTOR_Value * vals = NULL;
   size_t nvals = 0;
   size_t i;
-  unsigned base = truth ? 7 : 6;
+  unsigned base = truth ? 8 : 7;
   int row = 0;
   GDEFSTOR_Result rc;
   if (visitor->item == NULL) {
@@ -545,6 +550,8 @@ static GDEFSTOR_Result visit_items(Cx * c, uint32_t tno,
   gdefssql_sb_col(&sb, "a0", "parent");
   gdefssql_sb_kw(&sb, ", ");
   gdefssql_sb_col(&sb, "a0", "ord");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "srev");
   gdefssql_sb_kw(&sb, ", ");
   gdefssql_sb_col(&sb, "a0", "lang");
   for (i = 0; i < g->ncols; i++) {
@@ -626,6 +633,13 @@ static GDEFSTOR_Result visit_items(Cx * c, uint32_t tno,
     }
     if (rc == GDEFSTOR_OK) {
       rc = gdefssql_st_real(&s, at++, &it.order, NULL);
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_int(&s, at++, &v, NULL);
+      it.source_revision = (uint64_t)v;
+      if (rc == GDEFSTOR_OK && v < 0) {
+        rc = GDEFSTOR_ERR_CORRUPT;
+      }
     }
     if (rc == GDEFSTOR_OK) {
       const uint8_t * p = NULL;
@@ -1504,7 +1518,7 @@ static GDEFSTOR_Result m_entity_insert(void * ctx, void * txn,
     rc = gdefssql_cx_counter(&x->cx, GDEFSSQL_COUNTER_ROW, &rid);
   }
   if (rc == GDEFSTOR_OK) {
-    Kv kv[6];
+    Kv kv[7];
     size_t n = 0;
     kv[n].col = "rid";
     kv[n++].v = dint((int64_t)rid);
@@ -1520,6 +1534,9 @@ static GDEFSTOR_Result m_entity_insert(void * ctx, void * txn,
     kv[n++].v = dint(0);
     kv[n].col = "last_item";
     kv[n++].v = dint(0);
+    /* None until revision 1 writes it. */
+    kv[n].col = "srclang";
+    kv[n++].v = dbytes(GDEFSSQL_DATUM_TEXT, "", 0);
     gdefssql_name_table(t, tno, GDEFSSQL_ROLE_ENTITY, 0);
     rc = insert(&x->cx, t, kv, n);
   }
@@ -1714,11 +1731,12 @@ static GDEFSTOR_Result insert_version(Cx * c, uint32_t tno,
   GDEFSTOR_Result rc = GDEFSTOR_OK;
   if (g == NULL || !fits(it->item) || !fits(it->parent) || it->item == 0 ||
       (it->values == NULL && it->value_count != 0) ||
+      !fits(it->source_revision) ||
       !(it->order == it->order) || it->order - it->order != 0.0 ||
       it->language == NULL || it->language_len == 0) {
     return GDEFSTOR_ERR_INTERNAL;
   }
-  kv = (Kv *)gdefssql_mem0(c->b->alloc, (6 + 2 * it->value_count) * sizeof *kv);
+  kv = (Kv *)gdefssql_mem0(c->b->alloc, (7 + 2 * it->value_count) * sizeof *kv);
   names = (char (*)[GDEFSSQL_NAME_CAP])gdefssql_mem0(c->b->alloc,
       (2 * it->value_count + 1) * sizeof *names);
   if (kv == NULL || names == NULL) {
@@ -1738,6 +1756,8 @@ static GDEFSTOR_Result insert_version(Cx * c, uint32_t tno,
   kv[n++].v = dint((int64_t)it->parent);
   kv[n].col = "ord";
   kv[n++].v = dreal(it->order == 0.0 ? 0.0 : it->order);
+  kv[n].col = "srev";
+  kv[n++].v = dint((int64_t)it->source_revision);
   for (k = 0; rc == GDEFSTOR_OK && k < it->value_count; k++) {
     const GDEFSTOR_Value * v = &it->values[k];
     const GDEFSSQL_CatCol * cc = NULL;
@@ -1805,7 +1825,8 @@ static GDEFSTOR_Result apply_revision(void * ctx, void * txn,
   if (!fits(r->revision) || r->revision == 0 || !fits(a->last_item) ||
       (r->who == NULL && r->who_len != 0) ||
       (r->why == NULL && r->why_len != 0) || r->languages == NULL ||
-      r->languages_len == 0) {
+      r->languages_len == 0 ||
+      (a->source_language == NULL && a->source_language_len != 0)) {
     return GDEFSTOR_ERR_INVALID;
   }
   rc = entity_tno(&x->cx, a->row, &tno);
@@ -1878,12 +1899,17 @@ static GDEFSTOR_Result apply_revision(void * ctx, void * txn,
     GDEFSSQL_Datum rev = dint((int64_t)r->revision);
     GDEFSSQL_Datum last = dint((int64_t)a->last_item);
     GDEFSSQL_Datum rid = dint((int64_t)a->row);
+    GDEFSSQL_Datum source = dbytes(GDEFSSQL_DATUM_TEXT, a->source_language,
+        a->source_language_len);
     sb_open(&sb, &x->cx);
     gdefssql_sb_kw(&sb, "UPDATE ");
     gdefssql_name_table(t, tno, GDEFSSQL_ROLE_ENTITY, 0);
     gdefssql_sb_table(&sb, t);
     bare_eq(&sb, " SET ", "rev", &rev);
     bare_eq(&sb, ", ", "last_item", &last);
+    if (a->source_language_len != 0) {
+      bare_eq(&sb, ", ", "srclang", &source);
+    }
     bare_eq(&sb, " WHERE ", "rid", &rid);
     rc = gdefssql_cx_run(&x->cx, &sb);
     gdefssql_sb_free(&sb);
@@ -2477,7 +2503,7 @@ static void collect_free(RCollect * r) {
 static GDEFSTOR_Result rebuild_group(Cx * c, uint32_t tno,
     const GDEFSSQL_CatGroup * g) {
   static const char * const fixed[] = {"ent", "lang", "item", "vfrom",
-      "parent", "ord"};
+      "parent", "ord", "srev"};
   char t[GDEFSSQL_NAME_CAP];
   char col[GDEFSSQL_NAME_CAP];
   Sb sb;
@@ -2497,7 +2523,7 @@ static GDEFSTOR_Result rebuild_group(Cx * c, uint32_t tno,
     if (pass == 1) {
       gdefssql_sb_kw(&sb, ") SELECT ");
     }
-    for (i = 0; i < 6; i++) {
+    for (i = 0; i < 7; i++) {
       gdefssql_sb_kw(&sb, i == 0 ? "" : ", ");
       if (pass == 0) {
         gdefssql_sb_ident(&sb, fixed[i]);
@@ -2842,6 +2868,8 @@ static GDEFSTOR_Result m_blind_history(void * ctx, const char * tenant,
     gdefssql_sb_col(&sb, "a0", "norm");
     gdefssql_sb_kw(&sb, ", ");
     gdefssql_sb_col(&sb, "a0", "lang");
+    gdefssql_sb_kw(&sb, ", ");
+    gdefssql_sb_col(&sb, "a1", "srclang");
     gdefssql_name_table(t, tno, GDEFSSQL_ROLE_BLIND, 0);
     from(&sb, t);
     gdefssql_sb_kw(&sb, " JOIN ");
@@ -2919,6 +2947,11 @@ static GDEFSTOR_Result m_blind_history(void * ctx, const char * tenant,
         rc = gdefssql_st_bytes(&s, 8, GDEFSSQL_DATUM_TEXT, &p, &n, NULL);
         h.language = (const char *)p;
         h.language_len = n;
+      }
+      if (rc == GDEFSTOR_OK) {
+        rc = gdefssql_st_bytes(&s, 9, GDEFSSQL_DATUM_TEXT, &p, &n, NULL);
+        h.source_language = (const char *)p;
+        h.source_language_len = n;
       }
       if (rc == GDEFSTOR_OK &&
           (v[0] <= 0 || v[1] <= 0 || v[2] <= 0 || (!nul && vto <= 0) ||
@@ -2999,6 +3032,8 @@ static GDEFSTOR_Result m_subject_lookup(void * ctx, const char * tenant,
     gdefssql_sb_col(&sb, "a0", "vto");
     gdefssql_sb_kw(&sb, ", ");
     gdefssql_sb_col(&sb, "a0", "lang");
+    gdefssql_sb_kw(&sb, ", ");
+    gdefssql_sb_col(&sb, "a1", "srclang");
     gdefssql_name_table(t, cols[i].tno, GDEFSSQL_ROLE_GROUP, cols[i].grp);
     from(&sb, t);
     gdefssql_sb_kw(&sb, " JOIN ");
@@ -3044,6 +3079,11 @@ static GDEFSTOR_Result m_subject_lookup(void * ctx, const char * tenant,
         rc = gdefssql_st_bytes(&s, 5, GDEFSSQL_DATUM_TEXT, &p, &n, NULL);
         h.language = (const char *)p;
         h.language_len = n;
+      }
+      if (rc == GDEFSTOR_OK) {
+        rc = gdefssql_st_bytes(&s, 6, GDEFSSQL_DATUM_TEXT, &p, &n, NULL);
+        h.source_language = (const char *)p;
+        h.source_language_len = n;
       }
       if (rc == GDEFSTOR_OK &&
           (k[0] <= 0 || k[1] <= 0 || k[2] <= 0 || (!nul && vto <= 0))) {
@@ -3142,6 +3182,8 @@ static GDEFSTOR_Result m_blind_put(void * ctx, void * txn,
     GDEFSSQL_Datum item = dint((int64_t)bl->item);
     GDEFSSQL_Datum from_rev = dint((int64_t)bl->valid_from);
     GDEFSSQL_Datum fld = dint(bl->field);
+    GDEFSSQL_Datum lang = dbytes(GDEFSSQL_DATUM_TEXT, bl->language,
+        bl->language_len);
     Sb sb;
     sb_open(&sb, &x->cx);
     gdefssql_sb_kw(&sb, "DELETE FROM ");
@@ -3149,6 +3191,7 @@ static GDEFSTOR_Result m_blind_put(void * ctx, void * txn,
     bare_eq(&sb, " WHERE ", "ent", &ent);
     bare_eq(&sb, " AND ", "item", &item);
     bare_eq(&sb, " AND ", "vfrom", &from_rev);
+    bare_eq(&sb, " AND ", "lang", &lang);
     bare_eq(&sb, " AND ", "fld", &fld);
     rc = gdefssql_cx_run(&x->cx, &sb);
     gdefssql_sb_free(&sb);

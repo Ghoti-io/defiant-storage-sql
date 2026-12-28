@@ -31,7 +31,7 @@ No identifier is built from caller text. Every identifier is one of:
 | `tN_b` | type N's blind table (AD-14), for a type with a personal field |
 | `tN_bm`, `tN_bs` | indexes on `tN_b (fld, mac)` and `tN_b (subject)` |
 | `vC`, `vCs` | column C of a group, and its subject column |
-| fixed column names | `rid pid creator created rev last_item seq pub del actor at cseq who why langs stamp ent lang item vfrom vto parent ord id version last_row last_type last_cseq name tno decl grp col role kind type base body fld subject mac kid norm ns rkey last kept stream fmt lease fails parked` |
+| fixed column names | `rid pid creator created rev last_item srclang srev seq pub del actor at cseq who why langs stamp ent lang item vfrom vto parent ord id version last_row last_type last_cseq name tno decl grp col role kind type base body fld subject mac kid norm ns rkey last kept stream fmt lease fails parked` |
 | `aK` | a table alias in one statement |
 | `dsk_schema`, `dsk_counter`, `dsk_key`, `dsk_ledger`, `dsk_sealed`, `dsk_secret`, `dsk_ledger_seq` | the key store's tables and index (section 8), never in a data store |
 | `subject secret last_seq` | the key store's column names |
@@ -83,10 +83,10 @@ Per type N, truth:
 
 | Table | Columns | Key |
 | --- | --- | --- |
-| `tN_e` | `rid`, `pid`, `creator` (NULL for the system), `created`, `rev` (highest), `last_item` | `rid` |
+| `tN_e` | `rid`, `pid`, `creator` (NULL for the system), `created`, `rev` (highest), `last_item`, `srclang` (the source language, written once with revision 1; empty before it) | `rid` |
 | `tN_s` | `rid`, `seq`, `pub`, `del`, `actor`, `at` | `rid, seq` |
 | `tN_r` | `rid`, `rev`, `cseq`, `who`, `at`, `why`, `langs` (the languages it changed, `de,fr`), `stamp` TEXT | `rid, rev` |
-| `tN_gG` | `ent`, `lang`, `item`, `vfrom`, `vto` (NULL while open), `parent`, `ord`, `vC`... | `ent, lang, item, vfrom` |
+| `tN_gG` | `ent`, `lang`, `item`, `vfrom`, `vto` (NULL while open), `parent`, `ord`, `srev` (the source revision a translation was made from, else 0), `vC`... | `ent, lang, item, vfrom` |
 
 and derived, written in the same transaction and rebuilt from the truth by
 `rebuild`:
@@ -94,14 +94,14 @@ and derived, written in the same transaction and rebuilt from the truth by
 | Table | Columns | Key |
 | --- | --- | --- |
 | `tN_n` | `rid`, `pub`, `del`: the newest state | `rid` |
-| `tN_cG` | `ent`, `lang`, `item`, `vfrom`, `parent`, `ord`, `vC`...: the open versions | `ent, lang, item` |
+| `tN_cG` | `ent`, `lang`, `item`, `vfrom`, `parent`, `ord`, `srev`, `vC`...: the open versions | `ent, lang, item` |
 
 and, for a type with a personal field (retired ones included), the blind
 table, which is truth while its subject exists and is not rebuilt:
 
 | Table | Columns | Key |
 | --- | --- | --- |
-| `tN_b` | `ent`, `item`, `vfrom` (the version it indexes), `fld` (the field's id), `subject` REFERENCE, `mac` BYTES (32), `kid`, `norm`, `lang` | `ent, item, vfrom, fld` |
+| `tN_b` | `ent`, `item`, `vfrom` (the version it indexes), `fld` (the field's id), `subject` REFERENCE, `mac` BYTES (32), `kid`, `norm`, `lang` | `ent, item, vfrom, lang, fld` |
 
 A MAC is in this table and in no other: never a column of `tN_gG`, `tN_cG` or
 `tN_r`.
@@ -250,7 +250,7 @@ SELECT COUNT(*) FROM ...
 | `blind_history` | `SELECT ... FROM tN_b a0 JOIN tN_e a1 ON a1.rid = a0.ent JOIN tN_gG a2 ON a2.ent = a0.ent AND a2.item = a0.item AND a2.vfrom = a0.vfrom WHERE a0.fld = ? AND a0.mac = ?`, by `tN_bm` |
 | `subject_lookup` | `dss_name` by role 8 (every subject column), then for each `SELECT ... FROM tN_gG a0 JOIN tN_e a1 ON a1.rid = a0.ent WHERE a0.vCs = ?`, by `tN_jG_C`; never `tN_b` |
 | `blind_delete` | `dss_name` by role 13 (every blind table), then for each `DELETE FROM tN_b WHERE subject = ?`, by `tN_bs` |
-| `blind_put` | the entity's `tN` from `dss_entity`; `DELETE FROM tN_b WHERE ent = ? AND item = ? AND vfrom = ? AND fld = ?`, then the row inserted (story S6c: the blind index rebuilt from decryptable values; no index covers `ent`, so a rebuild of a large tenant reads the blind table once per row it puts) |
+| `blind_put` | the entity's `tN` from `dss_entity`; `DELETE FROM tN_b WHERE ent = ? AND item = ? AND vfrom = ? AND lang = ? AND fld = ?`, then the row inserted (story S6c: the blind index rebuilt from decryptable values; no index covers `ent`, so a rebuild of a large tenant reads the blind table once per row it puts) |
 | drafts | upsert, select, delete on `dss_draft` |
 | records | upsert on `dss_record`; select by `ns, rkey`; delete after a select; a list `WHERE ns = ? AND rkey >= ? AND rkey < ? ORDER BY ns, rkey LIMIT ? OFFSET ?` (the upper bound is the prefix with its last byte one higher) |
 | `counter_next` | `SELECT last, kept FROM dss_seq WHERE kind = ? AND name = ?`, then the update or insert of `last` |

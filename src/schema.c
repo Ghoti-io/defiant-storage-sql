@@ -468,7 +468,8 @@ static GDEFSTOR_Result plan_make(const GDEFSTOR_Allocator * alloc,
   memset(out, 0, sizeof *out);
   out->alloc = alloc;
   out->groups = (uint32_t *)gdefssql_mem0(alloc, (n + 1) * sizeof *out->groups);
-  out->cols = (Want *)gdefssql_mem0(alloc, (n + 1) * sizeof *out->cols);
+  /* A per-language field wants its marker too. */
+  out->cols = (Want *)gdefssql_mem0(alloc, (2 * n + 1) * sizeof *out->cols);
   if (out->groups == NULL || out->cols == NULL) {
     plan_free(out);
     return GDEFSTOR_ERR_OOM;
@@ -490,6 +491,14 @@ static GDEFSTOR_Result plan_make(const GDEFSTOR_Allocator * alloc,
         return GDEFSTOR_ERR_INTERNAL;
       }
       out->groups[out->ngroups++] = f.group;
+    }
+    if ((f.flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0) {
+      /* The boolean in the enclosing group that says a language has a list
+       * of its own: never personal, never indexed. */
+      Want * w = &out->cols[out->ncols++];
+      w->grp = f.in_group;
+      w->col = f.marker;
+      w->type = GDEFSTOR_FIELD_BOOLEAN;
     }
     if (f.type != GDEFSTOR_FIELD_GROUP) {
       Want * w = &out->cols[out->ncols++];
@@ -600,7 +609,7 @@ static GDEFSTOR_Result type_tables(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
   static const ColDef e_cols[] = {{"rid", GDEFSSQL_COL_ID, 1},
       {"pid", GDEFSSQL_COL_REFERENCE, 1}, {"creator", GDEFSSQL_COL_REFERENCE, 0},
       {"created", GDEFSSQL_COL_DATETIME, 1}, {"rev", GDEFSSQL_COL_ID, 1},
-      {"last_item", GDEFSSQL_COL_ID, 1}};
+      {"last_item", GDEFSSQL_COL_ID, 1}, {"srclang", GDEFSSQL_COL_TEXT, 1}};
   static const ColDef s_cols[] = {{"rid", GDEFSSQL_COL_ID, 1},
       {"seq", GDEFSSQL_COL_ID, 1}, {"pub", GDEFSSQL_COL_BOOLEAN, 1},
       {"del", GDEFSSQL_COL_BOOLEAN, 1}, {"actor", GDEFSSQL_COL_REFERENCE, 1},
@@ -621,7 +630,7 @@ static GDEFSTOR_Result type_tables(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
     size_t n;
     const char * const * key;
     size_t nkey;
-  } t[4] = {{GDEFSSQL_ROLE_ENTITY, e_cols, 6, rid_key, 1},
+  } t[4] = {{GDEFSSQL_ROLE_ENTITY, e_cols, 7, rid_key, 1},
       {GDEFSSQL_ROLE_STATE, s_cols, 6, seq_key, 2},
       {GDEFSSQL_ROLE_REVISION, r_cols, 8, rev_key, 2},
       {GDEFSSQL_ROLE_NOW, n_cols, 3, rid_key, 1}};
@@ -664,7 +673,7 @@ static GDEFSTOR_Result blind_tables(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
       {"fld", GDEFSSQL_COL_ID, 1}, {"subject", GDEFSSQL_COL_REFERENCE, 1},
       {"mac", GDEFSSQL_COL_BYTES, 1}, {"kid", GDEFSSQL_COL_ID, 1},
       {"norm", GDEFSSQL_COL_ID, 1}, {"lang", GDEFSSQL_COL_TEXT, 1}};
-  static const char * const b_key[] = {"ent", "item", "vfrom", "fld"};
+  static const char * const b_key[] = {"ent", "item", "vfrom", "lang", "fld"};
   static const int roles[2] = {GDEFSSQL_ROLE_BLIND_INDEX,
       GDEFSSQL_ROLE_BLIND_SUBJECT};
   GDEFSTOR_Result rc = GDEFSTOR_OK;
@@ -672,7 +681,7 @@ static GDEFSTOR_Result blind_tables(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
   if (have(cat, 0, 0, GDEFSSQL_ROLE_BLIND) == NULL) {
     char name[GDEFSSQL_NAME_CAP];
     gdefssql_name_table(name, tno, GDEFSSQL_ROLE_BLIND, 0);
-    rc = create_table(c, name, b_cols, 9, b_key, 4);
+    rc = create_table(c, name, b_cols, 9, b_key, 5);
     if (rc == GDEFSTOR_OK) {
       rc = record(c, tno, 0, 0, GDEFSSQL_ROLE_BLIND, name, 0);
     }
@@ -717,11 +726,12 @@ static GDEFSTOR_Result group_tables(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
   static const ColDef g_cols[] = {{"ent", GDEFSSQL_COL_ID, 1},
       {"lang", GDEFSSQL_COL_TEXT, 1}, {"item", GDEFSSQL_COL_ID, 1},
       {"vfrom", GDEFSSQL_COL_ID, 1}, {"vto", GDEFSSQL_COL_ID, 0},
-      {"parent", GDEFSSQL_COL_ID, 1}, {"ord", GDEFSSQL_COL_FLOAT, 1}};
+      {"parent", GDEFSSQL_COL_ID, 1}, {"ord", GDEFSSQL_COL_FLOAT, 1},
+      {"srev", GDEFSSQL_COL_ID, 1}};
   static const ColDef c_cols[] = {{"ent", GDEFSSQL_COL_ID, 1},
       {"lang", GDEFSSQL_COL_TEXT, 1}, {"item", GDEFSSQL_COL_ID, 1},
       {"vfrom", GDEFSSQL_COL_ID, 1}, {"parent", GDEFSSQL_COL_ID, 1},
-      {"ord", GDEFSSQL_COL_FLOAT, 1}};
+      {"ord", GDEFSSQL_COL_FLOAT, 1}, {"srev", GDEFSSQL_COL_ID, 1}};
   static const char * const g_key[] = {"ent", "lang", "item", "vfrom"};
   static const char * const c_key[] = {"ent", "lang", "item"};
   int pass;
@@ -737,9 +747,9 @@ static GDEFSTOR_Result group_tables(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
     gdefssql_name_table(name, tno, role, g);
     gdefssql_sb_init(&sb, c->b->alloc, &c->b->d, c->qual);
     if (pass == 0) {
-      create_open(&sb, name, g_cols, 7);
+      create_open(&sb, name, g_cols, 8);
     } else {
-      create_open(&sb, name, c_cols, 6);
+      create_open(&sb, name, c_cols, 7);
     }
     for (i = 0; i < p->ncols; i++) {
       if (p->cols[i].grp == g) {
@@ -852,7 +862,7 @@ GDEFSTOR_Result gdefssql_type_steps(GDEFSSQL_Cx * c, uint32_t tno,
     }
   }
   for (i = 0; rc == GDEFSTOR_OK && i < p.ngroups; i++) {
-    size_t n = 7;
+    size_t n = 8;
     size_t k;
     for (k = 0; k < p.ncols; k++) {
       if (p.cols[k].grp == p.groups[i]) {

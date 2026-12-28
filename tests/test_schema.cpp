@@ -85,20 +85,20 @@ TEST_F(Schema, ANestedDeclarationYieldsTheDocumentedTables) {
   ASSERT_EQ(GDEFSTOR_OK, Declare(rig.store, "shop.order2", Order()));
   std::vector<std::string> ddl = DdlSince(*rig.engine, from);
   const char * const want[] = {
-      "CREATE TABLE IF NOT EXISTS \"t2_e\" (\"rid\" INTEGER NOT NULL, \"pid\" TEXT NOT NULL, \"creator\" TEXT, \"created\" INTEGER NOT NULL, \"rev\" INTEGER NOT NULL, \"last_item\" INTEGER NOT NULL, PRIMARY KEY (\"rid\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_e\" (\"rid\" INTEGER NOT NULL, \"pid\" TEXT NOT NULL, \"creator\" TEXT, \"created\" INTEGER NOT NULL, \"rev\" INTEGER NOT NULL, \"last_item\" INTEGER NOT NULL, \"srclang\" TEXT NOT NULL, PRIMARY KEY (\"rid\"))",
       "CREATE TABLE IF NOT EXISTS \"t2_s\" (\"rid\" INTEGER NOT NULL, \"seq\" INTEGER NOT NULL, \"pub\" INTEGER NOT NULL, \"del\" INTEGER NOT NULL, \"actor\" TEXT NOT NULL, \"at\" INTEGER NOT NULL, PRIMARY KEY (\"rid\", \"seq\"))",
       "CREATE TABLE IF NOT EXISTS \"t2_r\" (\"rid\" INTEGER NOT NULL, \"rev\" INTEGER NOT NULL, \"cseq\" INTEGER NOT NULL, \"who\" TEXT NOT NULL, \"at\" INTEGER NOT NULL, \"why\" TEXT NOT NULL, \"langs\" TEXT NOT NULL, \"stamp\" TEXT NOT NULL, PRIMARY KEY (\"rid\", \"rev\"))",
       "CREATE TABLE IF NOT EXISTS \"t2_n\" (\"rid\" INTEGER NOT NULL, \"pub\" INTEGER NOT NULL, \"del\" INTEGER NOT NULL, PRIMARY KEY (\"rid\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_g0\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" INTEGER, \"v3\" TEXT, \"v4\" BLOB, \"v4s\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_c0\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" INTEGER, \"v3\" TEXT, \"v4\" BLOB, \"v4s\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_g1\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"v0\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_c1\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"v0\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_g2\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" REAL, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_c2\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" REAL, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_g3\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"v0\" INTEGER, \"v1\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_c3\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"v0\" INTEGER, \"v1\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_g0\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" INTEGER, \"v3\" TEXT, \"v4\" BLOB, \"v4s\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_c0\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" INTEGER, \"v3\" TEXT, \"v4\" BLOB, \"v4s\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_g1\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_c1\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_g2\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" REAL, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_c2\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" REAL, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_g3\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" INTEGER, \"v1\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_c3\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" INTEGER, \"v1\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
       /* email is personal: the blind table, and its two indexes below. */
-      "CREATE TABLE IF NOT EXISTS \"t2_b\" (\"ent\" INTEGER NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"fld\" INTEGER NOT NULL, \"subject\" TEXT NOT NULL, \"mac\" BLOB NOT NULL, \"kid\" INTEGER NOT NULL, \"norm\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, PRIMARY KEY (\"ent\", \"item\", \"vfrom\", \"fld\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_b\" (\"ent\" INTEGER NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"fld\" INTEGER NOT NULL, \"subject\" TEXT NOT NULL, \"mac\" BLOB NOT NULL, \"kid\" INTEGER NOT NULL, \"norm\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, PRIMARY KEY (\"ent\", \"item\", \"vfrom\", \"lang\", \"fld\"))",
       "CREATE INDEX IF NOT EXISTS \"t2_i0_0\" ON \"t2_c0\" (\"v0\", \"lang\", \"ent\")",
       "CREATE UNIQUE INDEX IF NOT EXISTS \"t2p\" ON \"t2_e\" (\"pid\")",
       "CREATE INDEX IF NOT EXISTS \"t2_bm\" ON \"t2_b\" (\"fld\", \"mac\")",
@@ -373,10 +373,10 @@ TEST_F(Schema, AColumnLimitIsRefusedBeforeAnyStep) {
   GDEFSSQL_Dialect d = sqlstub::StdDialect();
   d.max_columns = 16;
   Open(d);
-  /* Seven fixed columns of a group table (ent, lang, item, vfrom, vto,
-   * parent, ord) and ten values is 17, one past the limit. */
+  /* Eight fixed columns of a group table (ent, lang, item, vfrom, vto,
+   * parent, ord, srev) and nine values is 17, one past the limit. */
   std::vector<F> wide;
-  for (int i = 0; i < 10; i++) {
+  for (int i = 0; i < 9; i++) {
     wide.push_back(Field("c" + std::to_string(i), I));
   }
   size_t from = Mark();
