@@ -350,7 +350,11 @@ plant rebuild-clears-records src/backend.c testConformance \
 # A predicate reading another language: a field's subquery over the current
 # table loses its language condition, so it reads every language's items.
 plant language-other-read src/compile.c testConformance \
-  'ModelLanguage.AQueryReadsOnlyItsLanguage' \
+  'ModelLanguage.AQueryReadsOnlyItsLanguage ModelSharedSweep.SeededHistoriesAgreeWithAModel' \
+  '  if (f->localized) {
+    lang_param(q, f->owner);' \
+  '  if (f->localized) {
+    gdefssql_sb_col(q->sb, alias, "lang");' \
   '    lang_param(q, f->owner);
   } else {
     in_rows(q, f, a);

@@ -113,13 +113,19 @@ version-1 layout (AD-34: a layout changes in place until the first release),
 never a step from it.
 
 **Languages (story S6a2).** Every item version, current item and blind row
-holds the language of its tree in `lang` (TEXT, with the dialect's
-collation, so tags compare by bytes), and every revision row the languages
+holds a language in `lang` (TEXT, with the dialect's collation, so tags
+compare by bytes): empty for a shared item, which holds the source
+language's translatable values; a tag for that language's translation of the
+item (its translatable values and list markers, no parent and no order) and
+for the items of its own per-language lists. There are no separate
+translation tables: a group's rows are either shared or per language, so the
+keys and indexes serve both. `srclang` on the entity row says which language
+the shared values are in. Every revision row holds the languages
 it changed in `langs`. The language is a column, never a table or a column
 per language, so nothing here limits how many a tenant uses. The group and
 current keys lead with `ent, lang`, so one language's items of an entity are
 read by the key without the others'; item ids are the entity's across its
-languages, so `item` still names one item. A field's index is
+languages, so `item` names one item in every language. A field's index is
 `(vC, lang, ent)`: an equality (or `in`) in one language seeks the value and
 the language together and reads only that language's entries; a range reads
 the entries in the range of every language that has them. The value leads
@@ -246,7 +252,7 @@ SELECT COUNT(*) FROM ...
 | `apply` | the commit sequence (once per write); for each close, the open version is read by `ent, lang, item, vfrom` (it must be open), `vto` set, the current row deleted; each new version inserted into `tN_gG` and `tN_cG`; each blind row into `tN_b`; the `tN_r` row with its languages; `tN_e.rev` and `last_item` |
 | `history` | `tN_r` and `tN_s` by `rid` |
 | `items` | each `tN_cG` by `ent` (and `lang` for one language), or each `tN_gG` by `ent` (and `lang`) and `vfrom <= ? AND (vto IS NULL OR vto > ?)`; when the port asks, `tN_b` by `ent` (and `lang`) |
-| `languages` | `SELECT lang FROM tN_c0 WHERE ent = ?`, or `tN_g0` with the as-of bounds: one root item per language |
+| `languages` | `SELECT lang FROM tN_c0 WHERE ent = ?`, or `tN_g0` with the as-of bounds: one root row per translation, and the shared root (empty `lang`), which the port reads as the source's |
 | `blind_history` | `SELECT ... FROM tN_b a0 JOIN tN_e a1 ON a1.rid = a0.ent JOIN tN_gG a2 ON a2.ent = a0.ent AND a2.item = a0.item AND a2.vfrom = a0.vfrom WHERE a0.fld = ? AND a0.mac = ?`, by `tN_bm` |
 | `subject_lookup` | `dss_name` by role 8 (every subject column), then for each `SELECT ... FROM tN_gG a0 JOIN tN_e a1 ON a1.rid = a0.ent WHERE a0.vCs = ?`, by `tN_jG_C`; never `tN_b` |
 | `blind_delete` | `dss_name` by role 13 (every blind table), then for each `DELETE FROM tN_b WHERE subject = ?`, by `tN_bs` |
@@ -317,10 +323,21 @@ becomes, with entity alias `a0` and its newest state `a1`:
 | sort key `FIRST` | `(SELECT c.v0 FROM tN_cG c WHERE c.ent = a0.rid AND c.lang = ? AND c.v0 IS NOT NULL ORDER BY c.ord, c.item LIMIT ? OFFSET ?)`, bound 1 and 0 |
 | sort key `EMPTY_IF_NONE` | `COALESCE(key, ?)`, bound `''`, so no value ties with the empty text |
 
-Every `?` written `lang = ?` above is the query's one language
-(`GDEFSTOR_Query::language`): a field, inside an EXISTS too, reads that
-language's current items and no other's, so an entity with no tree in it has
-no item to match and sorts as no value. The one exception is an EXISTS that
+A field is read in the query's one language (`GDEFSTOR_Query::language`),
+inside an EXISTS too, and which rows that means follows from the field:
+
+- **shared:** the shared rows (`lang = ''`), whatever the language;
+- **per-language:** the language's own rows (`lang = ?`);
+- **translatable:** the language's translation (`lang = ?`), and, for an
+  entity whose source the language is, the shared row (`lang = ''` joined to
+  `tN_e` on `srclang = ?`). A predicate is the `UNION ALL` of the two
+  selects, each able to use the field's index; a value or sort key is
+  `COALESCE(translation.vC, CASE WHEN srclang = ? THEN shared.vC END)` over a
+  left join of the translation to the shared item.
+
+The table above writes `lang = ?` for the per-language case. There is no
+fallback to another language. The one exception to the query's language is an
+EXISTS that
 names its own language (`GDEFSTOR_QueryNode::exists_language`, story S6b):
 its type's fields bind that language, and its OUTER operands still the
 query's.
