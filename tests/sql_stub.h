@@ -263,7 +263,8 @@ inline const std::set<std::string> & Keywords() {
       "DELETE", "CREATE", "TABLE", "IF", "INDEX", "UNIQUE", "PRIMARY", "KEY",
       "ALTER", "ADD", "COLUMN", "RETURNING", "CONFLICT", "DO", "EXCLUDED",
       "DUPLICATE", "CONCURRENTLY", "SCHEMA", "DROP", "SAVEPOINT", "ROLLBACK",
-      "TO", "COALESCE", "NULLIF"};
+      "TO", "COALESCE", "NULLIF", "UNION", "ALL", "CASE", "WHEN", "THEN",
+      "END"};
   return k;
 }
 
@@ -291,7 +292,7 @@ inline bool KnownIdent(const std::string & s) {
     return true;
   }
   /* t<n>_[esrn], t<n>p, t<n>_[gc]<n>, t<n>_[ij]<n>_<n>, t<n>_b[ms], v<n>[s],
-   * a<n>, s<n>.
+   * a<n>, r<n> (a translation's join), s<n>.
    * Matched by hand: GCC 16's std::regex trips -Wmaybe-uninitialized under
    * the sanitizers. */
   size_t i = 1;
@@ -307,6 +308,7 @@ inline bool KnownIdent(const std::string & s) {
   }
   switch (s[0]) {
   case 'a':
+  case 'r':
   case 's':
     return digits() && i == s.size();
   case 'v':
@@ -490,7 +492,7 @@ struct Select;
 
 struct Expr {
   enum K { COL, PARAM, NUL, COUNT, ADD, CMP, AND, OR, NOT, ISNULL, NOTNULL,
-      INLIST, INSUB, EXISTS, VALUESOF, SUBVAL, COALESCE, NULLIF };
+      INLIST, INSUB, EXISTS, VALUESOF, SUBVAL, COALESCE, NULLIF, CASE };
   K k = NUL;
   std::string alias;
   std::string col;
@@ -521,6 +523,7 @@ struct Select {
   std::vector<Order> order;
   ExprP limit;
   ExprP offset;
+  std::vector<std::shared_ptr<Select>> unions; /* UNION ALL */
 };
 
 struct Stmt {
@@ -822,6 +825,15 @@ class Parser {
       Punct(")");
       return e;
     }
+    if (Kw("CASE")) {
+      e->k = Expr::CASE;
+      Want("WHEN");
+      e->kids.push_back(Cond());
+      Want("THEN");
+      e->kids.push_back(Operand());
+      Want("END");
+      return e;
+    }
     if (IsKw("COALESCE") || IsKw("NULLIF")) {
       e->k = IsKw("COALESCE") ? Expr::COALESCE : Expr::NULLIF;
       Next();
@@ -867,6 +879,10 @@ class Parser {
     }
     if (Kw("WHERE")) {
       s->where = Cond();
+    }
+    while (Kw("UNION")) {
+      Want("ALL");
+      s->unions.push_back(SelectBody());
     }
     if (Kw("ORDER")) {
       Want("BY");
@@ -1117,6 +1133,9 @@ inline Val Eval(const Ctx & c, const Expr & e, std::vector<Frame> & fr) {
     Val a = Eval(c, *e.kids[0], fr);
     return a.k != V_NULL ? a : Eval(c, *e.kids[1], fr);
   }
+  case Expr::CASE:
+    return TruthOf(Eval(c, *e.kids[0], fr)) == 1 ? Eval(c, *e.kids[1], fr)
+                                                 : Val();
   case Expr::NULLIF: {
     Val a = Eval(c, *e.kids[0], fr);
     Val b = Eval(c, *e.kids[1], fr);
@@ -1188,6 +1207,9 @@ inline Result RunSelect(const Ctx & c, const Select & s, std::vector<Frame> & fr
     out.push_back(std::move(r));
   });
   Result res;
+  if (!s.unions.empty() && (count || !s.order.empty() || s.limit != nullptr)) {
+    throw std::runtime_error("an ordered or counted UNION");
+  }
   if (count) {
     if (!s.order.empty() || s.limit != nullptr) {
       throw std::runtime_error("COUNT(*) with an order or a page");
@@ -1234,6 +1256,12 @@ inline Result RunSelect(const Ctx & c, const Select & s, std::vector<Frame> & fr
   }
   for (size_t i = 0; i < n; i++) {
     res.rows.push_back(std::move(out[first + i].vals));
+  }
+  for (const auto & u : s.unions) {
+    Result r = RunSelect(c, *u, fr);
+    for (auto & row : r.rows) {
+      res.rows.push_back(std::move(row));
+    }
   }
   return res;
 }
@@ -2036,7 +2064,7 @@ struct Collected {
   };
   struct E {
     GDEFSTOR_ModelEntity e;
-    std::string type, pid, creator;
+    std::string type, pid, creator, source;
     std::vector<GDEFSTOR_ModelItem> items;
     std::vector<std::string> langs;
     std::vector<std::vector<GDEFSTOR_Value>> vals;
@@ -2058,6 +2086,9 @@ inline GDEFSTOR_Result C_entity(void * ctx, const GDEFSTOR_ModelEntity * e) {
   x.type.assign(e->type, e->type_len);
   x.pid.assign(e->public_id, e->public_id_len);
   x.creator.assign(e->creator, e->creator_len);
+  x.source.assign(
+      e->source_language == nullptr ? "" : e->source_language,
+      e->source_language_len);
   return GDEFSTOR_OK;
 }
 
@@ -2157,6 +2188,7 @@ inline GDEFSTOR_Result TeeScan(void * ctx, const char * type, size_t type_len,
     x.e.type = x.type.data();
     x.e.public_id = x.pid.data();
     x.e.creator = x.creator.data();
+    x.e.source_language = x.source.data();
     rc = visitor->entity(visitor->ctx, &x.e);
     for (size_t i = 0; rc == GDEFSTOR_OK && i < x.items.size(); i++) {
       for (size_t k = 0; k < x.vals[i].size(); k++) {

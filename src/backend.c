@@ -509,9 +509,23 @@ static GDEFSTOR_Result visit_entities(Cx * c, uint32_t tno, uint64_t rid,
 
 /* ---- items ---------------------------------------------------------------- */
 
+/* ` AND a0.lang IN (?, ?)`: the rows of language @p lang and the '' rows,
+ * which are every language's. */
+static void own_rows(Sb * sb, const char * lang, size_t lang_len) {
+  GDEFSSQL_Datum l = dbytes(GDEFSSQL_DATUM_TEXT, lang, lang_len);
+  GDEFSSQL_Datum none = dbytes(GDEFSSQL_DATUM_TEXT, "", 0);
+  gdefssql_sb_kw(sb, " AND ");
+  gdefssql_sb_col(sb, "a0", "lang");
+  gdefssql_sb_kw(sb, " IN (");
+  gdefssql_sb_param(sb, &l);
+  gdefssql_sb_kw(sb, ", ");
+  gdefssql_sb_param(sb, &none);
+  gdefssql_sb_kw(sb, ")");
+}
+
 /* Visit item versions of group @p g: from the truth (@p truth) or the current
- * table; of entity @p rid or (0) all; with @p as_of, those valid in it; of
- * language @p lang, or (@p lang_len 0) every language. */
+ * table; of entity @p rid or (0) all; with @p as_of, those valid in it; the
+ * '' rows and those of language @p lang, or (@p lang_len 0) every row. */
 static GDEFSTOR_Result visit_items(Cx * c, uint32_t tno,
     const GDEFSSQL_CatGroup * g, int truth, uint64_t rid, uint64_t as_of,
     const char * lang, size_t lang_len, const GDEFSTOR_ModelVisitor * visitor) {
@@ -571,8 +585,7 @@ static GDEFSTOR_Result visit_items(Cx * c, uint32_t tno,
     GDEFSSQL_Datum v = dint((int64_t)rid);
     where_eq(&sb, " WHERE ", "ent", &v);
     if (lang_len != 0) {
-      GDEFSSQL_Datum l = dbytes(GDEFSSQL_DATUM_TEXT, lang, lang_len);
-      where_eq(&sb, " AND ", "lang", &l);
+      own_rows(&sb, lang, lang_len);
     }
     if (as_of != 0) {
       GDEFSSQL_Datum a = dint((int64_t)as_of);
@@ -897,7 +910,7 @@ static GDEFSTOR_Result has_blind(Cx * c, uint32_t tno, int * out) {
 }
 
 /* Visit (`blind`) the blind rows of type @p tno: of entity @p rid, or (0) all;
- * of language @p lang, or (@p lang_len 0) every language. The caller has seen
+ * of the '' rows and language @p lang, or (@p lang_len 0) all. The caller has seen
  * that the table exists. */
 static GDEFSTOR_Result visit_blinds(Cx * c, uint32_t tno, uint64_t rid,
     const char * lang, size_t lang_len, const GDEFSTOR_ModelVisitor * visitor) {
@@ -924,8 +937,7 @@ static GDEFSTOR_Result visit_blinds(Cx * c, uint32_t tno, uint64_t rid,
     GDEFSSQL_Datum v = dint((int64_t)rid);
     where_eq(&sb, " WHERE ", "ent", &v);
     if (lang_len != 0) {
-      GDEFSSQL_Datum l = dbytes(GDEFSSQL_DATUM_TEXT, lang, lang_len);
-      where_eq(&sb, " AND ", "lang", &l);
+      own_rows(&sb, lang, lang_len);
     }
   }
   gdefssql_sb_kw(&sb, " ORDER BY ");
@@ -1047,7 +1059,7 @@ static GDEFSTOR_Result insert_blinds(Cx * c, uint32_t tno,
      * broken: nothing is written. */
     if (!indexed || b->valid_from != rev || b->mac == NULL ||
         !fits(b->item) || (b->subject == NULL && b->subject_len != 0) ||
-        b->language == NULL || b->language_len == 0) {
+        b->language == NULL) {
       return GDEFSTOR_ERR_INTERNAL;
     }
     rc = insert_blind(c, t, a->row, b, rev);
@@ -1666,8 +1678,7 @@ static GDEFSTOR_Result close_version(Cx * c, uint32_t tno,
   int nul = 0;
   int64_t vto = 0;
   GDEFSTOR_Result rc;
-  if (!fits(cl->item) || !fits(cl->valid_from) || cl->language == NULL ||
-      cl->language_len == 0) {
+  if (!fits(cl->item) || !fits(cl->valid_from) || cl->language == NULL) {
     return GDEFSTOR_ERR_INTERNAL;
   }
   gdefssql_name_table(t, tno, GDEFSSQL_ROLE_GROUP, cl->group);
@@ -1733,7 +1744,7 @@ static GDEFSTOR_Result insert_version(Cx * c, uint32_t tno,
       (it->values == NULL && it->value_count != 0) ||
       !fits(it->source_revision) ||
       !(it->order == it->order) || it->order - it->order != 0.0 ||
-      it->language == NULL || it->language_len == 0) {
+      it->language == NULL) {
     return GDEFSTOR_ERR_INTERNAL;
   }
   kv = (Kv *)gdefssql_mem0(c->b->alloc, (7 + 2 * it->value_count) * sizeof *kv);
@@ -1991,8 +2002,8 @@ static GDEFSTOR_Result m_items(void * ctx, void * txn, const char * tenant,
   return rd_close(&r, rc);
 }
 
-/* The languages an entity has a tree in: its root items (group 0, one per
- * language), current or valid at @p as_of, by the root group's key. */
+/* The languages an entity has a tree in: its root rows (group 0, one per
+ * language, '' the source's), current or valid at @p as_of, by the root group's key. */
 static GDEFSTOR_Result m_languages(void * ctx, void * txn, const char * tenant,
     size_t tenant_len, uint64_t row, uint64_t as_of,
     const GDEFSTOR_ModelVisitor * visitor) {
@@ -3155,8 +3166,7 @@ static GDEFSTOR_Result m_blind_put(void * ctx, void * txn,
   (void)type;
   if (x == NULL || bl == NULL || bl->mac == NULL || !fits(row) ||
       !fits(bl->item) || !fits(bl->valid_from) ||
-      (bl->subject == NULL && bl->subject_len != 0) || bl->language == NULL ||
-      bl->language_len == 0) {
+      (bl->subject == NULL && bl->subject_len != 0) || bl->language == NULL) {
     return GDEFSTOR_ERR_INVALID;
   }
   rc = entity_tno(&x->cx, row, &tno);

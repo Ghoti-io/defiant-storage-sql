@@ -52,16 +52,24 @@ const unsigned MUL = GDEFSTOR_FIELD_MULTIPLE;
 const unsigned IDX = GDEFSTOR_FIELD_INDEXED;
 const unsigned PER = GDEFSTOR_FIELD_PERSONAL;
 
+/* Most fields have a value per language, so a query that read another
+ * language's would answer differently; "total", "placed", "due" and "vip" are
+ * every
+ * language's, and "tags" and "lines" are lists each language has of its own. */
+const unsigned TR = GDEFSTOR_FIELD_TRANSLATABLE;
+const unsigned PL = GDEFSTOR_FIELD_PER_LANGUAGE;
+
 inline std::vector<F> Order() {
-  return {Field("number", T, IDX), Field("total", D, 0, 2), Field("placed", DT),
-      Field("tags", T, MUL), Field("buyer", R), Field("email", T, PER),
-      Field("old", I), Field("weight", FL), Field("due", DA),
-      Group("lines", MUL, {Field("sku", T, IDX), Field("qty", I),
+  return {Field("number", T, IDX | TR), Field("total", D, 0, 2),
+      Field("placed", DT), Field("tags", T, MUL | PL), Field("buyer", R, TR),
+      Field("email", T, PER | TR), Field("old", I, TR),
+      Field("weight", FL, TR), Field("due", DA),
+      Group("lines", MUL | PL, {Field("sku", T, IDX), Field("qty", I),
           Group("taxes", MUL, {Field("rate", D, 0, 4), Field("kind", T)})})};
 }
 
 inline std::vector<F> Customer() {
-  return {Field("name", T), Field("order", R, IDX), Field("vip", B)};
+  return {Field("name", T, TR), Field("order", R, IDX | TR), Field("vip", B)};
 }
 
 /* A scalar field of either type: its path, type and domain. */
@@ -292,6 +300,10 @@ struct Gen {
     std::swap(rng, lang_rng);
     Node t = order ? OrderTree() : CustTree();
     std::swap(rng, lang_rng);
+    /* A translation says nothing of the shared values. */
+    for (const char * shared : {"total", "placed", "due", "vip"}) {
+      t.vals.erase(shared);
+    }
     return Put(store, type, pid, t, info.revision, false, nullptr, "", 5,
         kTenant, "fr");
   }

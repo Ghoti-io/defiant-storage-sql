@@ -279,68 +279,87 @@ TEST_F(Compile, TheFormHasThisTextInEachDialect) {
       " \"a1\" ON \"a1\".\"rid\" = \"a0\".\"rid\" LEFT JOIN \"t1_c0\" \"a2\" ON"
       " \"a2\".\"ent\" = \"a0\".\"rid\" AND \"a2\".\"lang\" = ? WHERE ((\"a0\"."
       "\"rid\" IN (SELECT \"a3\".\"ent\" FROM \"t1_c0\" \"a3\" WHERE \"a3\".\"l"
-      "ang\" = ? AND (\"a3\".\"v0\" = ?))) AND (\"a0\".\"rid\" IN (SELECT \"a4"
-      "\".\"ent\" FROM \"t1_c3\" \"a4\" WHERE \"a4\".\"lang\" = ? AND (\"a4\"."
-      "\"v0\" > ?))) AND (\"a0\".\"rid\" IN (SELECT \"a5\".\"ent\" FROM \"t1_c1"
-      "\" \"a5\" WHERE \"a5\".\"lang\" = ? AND \"a5\".\"v0\" IN (?, ?))) AND (N"
-      "OT (\"a0\".\"rid\" IN (SELECT \"a6\".\"ent\" FROM \"t1_c0\" \"a6\" WHERE"
-      " \"a6\".\"lang\" = ? AND \"a6\".\"v2\" < \"a0\".\"created\"))) AND (NOT "
-      "((\"a0\".\"pid\" = ?))) AND (\"a0\".\"creator\" IS NOT NULL AND (\"a0\"."
-      "\"creator\" = ?)) AND (NULL IS NOT NULL) AND EXISTS (SELECT NULL FROM \""
-      "t2_e\" \"a7\" JOIN \"t2_n\" \"a8\" ON \"a8\".\"rid\" = \"a7\".\"rid\" WH"
-      "ERE ((\"a7\".\"rid\" IN (SELECT \"a9\".\"ent\" FROM \"t2_c0\" \"a9\" WHE"
-      "RE \"a9\".\"lang\" = ? AND \"a9\".\"v1\" = \"a0\".\"pid\")) AND EXISTS ("
-      "SELECT NULL FROM \"t2_c0\" \"a10\" JOIN \"t1_c2\" \"a11\" ON \"a11\".\"e"
-      "nt\" = \"a0\".\"rid\" AND \"a11\".\"lang\" = ? WHERE \"a10\".\"ent\" = "
-      "\"a7\".\"rid\" AND \"a10\".\"lang\" = ? AND \"a10\".\"v0\" = \"a11\".\"v"
-      "0\")))) ORDER BY \"a2\".\"v1\" DESC, \"a0\".\"creator\", \"a0\".\"rid\" "
-      "LIMIT ? OFFSET ?"), c.text[1]);
+      "ang\" = ? AND (\"a3\".\"v0\" = ?) UNION ALL SELECT \"a4\".\"ent\" FROM "
+      "\"t1_c0\" \"a4\" JOIN \"t1_e\" \"a5\" ON \"a5\".\"rid\" = \"a4\".\"ent\""
+      " AND \"a5\".\"srclang\" = ? WHERE \"a4\".\"lang\" = ? AND (\"a4\".\"v0\""
+      " = ?))) AND (\"a0\".\"rid\" IN (SELECT \"a6\".\"ent\" FROM \"t1_c3\" \"a"
+      "6\" WHERE \"a6\".\"lang\" = ? AND (\"a6\".\"v0\" > ?))) AND (\"a0\".\"ri"
+      "d\" IN (SELECT \"a7\".\"ent\" FROM \"t1_c1\" \"a7\" WHERE \"a7\".\"lang"
+      "\" = ? AND \"a7\".\"v0\" IN (?, ?))) AND (NOT (\"a0\".\"rid\" IN (SELECT"
+      " \"a8\".\"ent\" FROM \"t1_c0\" \"a8\" WHERE \"a8\".\"lang\" = ? AND \"a8"
+      "\".\"v2\" < \"a0\".\"created\"))) AND (NOT ((\"a0\".\"pid\" = ?))) AND ("
+      "\"a0\".\"creator\" IS NOT NULL AND (\"a0\".\"creator\" = ?)) AND (NULL I"
+      "S NOT NULL) AND EXISTS (SELECT NULL FROM \"t2_e\" \"a9\" JOIN \"t2_n\" "
+      "\"a10\" ON \"a10\".\"rid\" = \"a9\".\"rid\" WHERE ((\"a9\".\"rid\" IN (S"
+      "ELECT \"a11\".\"ent\" FROM \"t2_c0\" \"a11\" WHERE \"a11\".\"lang\" = ? "
+      "AND \"a11\".\"v1\" = \"a0\".\"pid\" UNION ALL SELECT \"a12\".\"ent\" FRO"
+      "M \"t2_c0\" \"a12\" JOIN \"t2_e\" \"a13\" ON \"a13\".\"rid\" = \"a12\"."
+      "\"ent\" AND \"a13\".\"srclang\" = ? WHERE \"a12\".\"lang\" = ? AND \"a12"
+      "\".\"v1\" = \"a0\".\"pid\")) AND EXISTS (SELECT NULL FROM \"t2_c0\" \"a1"
+      "4\" LEFT JOIN \"t2_c0\" \"a16\" ON \"a16\".\"ent\" = \"a14\".\"ent\" AND"
+      " \"a16\".\"lang\" = ? AND \"a16\".\"item\" = \"a14\".\"item\" JOIN \"t1_"
+      "c2\" \"a15\" ON \"a15\".\"ent\" = \"a0\".\"rid\" AND \"a15\".\"lang\" = "
+      "? WHERE \"a14\".\"ent\" = \"a9\".\"rid\" AND \"a14\".\"lang\" = ? AND CO"
+      "ALESCE(\"a16\".\"v0\", CASE WHEN \"a9\".\"srclang\" = ? THEN \"a14\".\"v"
+      "0\" END) = \"a15\".\"v0\")))) ORDER BY \"a2\".\"v1\" DESC, \"a0\".\"crea"
+      "tor\", \"a0\".\"rid\" LIMIT ? OFFSET ?"), c.text[1]);
   Compiled f = CompileOf(sqlstub::FakeDialect(), "s1", p);
   ASSERT_EQ(GDEFSSQL_OK, f.rc);
   EXPECT_EQ(std::string(
       "SELECT [a0].[rid], [a0].[pid] FROM [s1].[t1_e] [a0] JOIN [s1].[t1_n] [a1"
       "] ON [a1].[rid] = [a0].[rid] LEFT JOIN [s1].[t1_c0] [a2] ON [a2].[ent] ="
       " [a0].[rid] AND [a2].[lang] = :1 WHERE (([a0].[rid] IN (SELECT [a3].[ent"
-      "] FROM [s1].[t1_c0] [a3] WHERE [a3].[lang] = :2 AND ([a3].[v0] = :3))) A"
-      "ND ([a0].[rid] IN (SELECT [a4].[ent] FROM [s1].[t1_c3] [a4] WHERE [a4].["
-      "lang] = :4 AND ([a4].[v0] > :5))) AND ([a0].[rid] IN (SELECT [a5].[ent] "
-      "FROM [s1].[t1_c1] [a5] WHERE [a5].[lang] = :6 AND [a5].[v0] IN (:7, :8))"
-      ") AND (NOT ([a0].[rid] IN (SELECT [a6].[ent] FROM [s1].[t1_c0] [a6] WHER"
-      "E [a6].[lang] = :9 AND [a6].[v2] < [a0].[created]))) AND (NOT (([a0].[pi"
-      "d] = :10))) AND ([a0].[creator] IS NOT NULL AND ([a0].[creator] = :11)) "
-      "AND (NULL IS NOT NULL) AND EXISTS (SELECT NULL FROM [s1].[t2_e] [a7] JOI"
-      "N [s1].[t2_n] [a8] ON [a8].[rid] = [a7].[rid] WHERE (([a7].[rid] IN (SEL"
-      "ECT [a9].[ent] FROM [s1].[t2_c0] [a9] WHERE [a9].[lang] = :12 AND [a9].["
-      "v1] = [a0].[pid])) AND EXISTS (SELECT NULL FROM [s1].[t2_c0] [a10] JOIN "
-      "[s1].[t1_c2] [a11] ON [a11].[ent] = [a0].[rid] AND [a11].[lang] = :13 WH"
-      "ERE [a10].[ent] = [a7].[rid] AND [a10].[lang] = :14 AND [a10].[v0] = [a1"
-      "1].[v0])))) ORDER BY [a2].[v1] DESC NULLS LAST, [a0].[creator] NULLS FIR"
-      "ST, [a0].[rid] LIMIT :15 OFFSET :16"), f.text[1]);
+      "] FROM [s1].[t1_c0] [a3] WHERE [a3].[lang] = :2 AND ([a3].[v0] = :3) UNI"
+      "ON ALL SELECT [a4].[ent] FROM [s1].[t1_c0] [a4] JOIN [s1].[t1_e] [a5] ON"
+      " [a5].[rid] = [a4].[ent] AND [a5].[srclang] = :4 WHERE [a4].[lang] = :5 "
+      "AND ([a4].[v0] = :6))) AND ([a0].[rid] IN (SELECT [a6].[ent] FROM [s1].["
+      "t1_c3] [a6] WHERE [a6].[lang] = :7 AND ([a6].[v0] > :8))) AND ([a0].[rid"
+      "] IN (SELECT [a7].[ent] FROM [s1].[t1_c1] [a7] WHERE [a7].[lang] = :9 AN"
+      "D [a7].[v0] IN (:10, :11))) AND (NOT ([a0].[rid] IN (SELECT [a8].[ent] F"
+      "ROM [s1].[t1_c0] [a8] WHERE [a8].[lang] = :12 AND [a8].[v2] < [a0].[crea"
+      "ted]))) AND (NOT (([a0].[pid] = :13))) AND ([a0].[creator] IS NOT NULL A"
+      "ND ([a0].[creator] = :14)) AND (NULL IS NOT NULL) AND EXISTS (SELECT NUL"
+      "L FROM [s1].[t2_e] [a9] JOIN [s1].[t2_n] [a10] ON [a10].[rid] = [a9].[ri"
+      "d] WHERE (([a9].[rid] IN (SELECT [a11].[ent] FROM [s1].[t2_c0] [a11] WHE"
+      "RE [a11].[lang] = :15 AND [a11].[v1] = [a0].[pid] UNION ALL SELECT [a12]"
+      ".[ent] FROM [s1].[t2_c0] [a12] JOIN [s1].[t2_e] [a13] ON [a13].[rid] = ["
+      "a12].[ent] AND [a13].[srclang] = :16 WHERE [a12].[lang] = :17 AND [a12]."
+      "[v1] = [a0].[pid])) AND EXISTS (SELECT NULL FROM [s1].[t2_c0] [a14] LEFT"
+      " JOIN [s1].[t2_c0] [a16] ON [a16].[ent] = [a14].[ent] AND [a16].[lang] ="
+      " :18 AND [a16].[item] = [a14].[item] JOIN [s1].[t1_c2] [a15] ON [a15].[e"
+      "nt] = [a0].[rid] AND [a15].[lang] = :19 WHERE [a14].[ent] = [a9].[rid] A"
+      "ND [a14].[lang] = :20 AND COALESCE([a16].[v0], CASE WHEN [a9].[srclang] "
+      "= :21 THEN [a14].[v0] END) = [a15].[v0])))) ORDER BY [a2].[v1] DESC NULL"
+      "S LAST, [a0].[creator] NULLS FIRST, [a0].[rid] LIMIT :22 OFFSET :23"), f.text[1]);
   /* The same parameters in the same order: only the words differ. */
   ASSERT_EQ(c.binds[1].size(), f.binds[1].size());
-  ASSERT_EQ(16u, c.binds[1].size());
+  ASSERT_EQ(23u, c.binds[1].size());
   for (size_t i = 0; i < c.binds[1].size(); i++) {
     EXPECT_EQ(c.binds[1][i].kind, f.binds[1][i].kind);
     EXPECT_EQ(c.binds[1][i].integer, f.binds[1][i].integer);
   }
-  /* The query's language, bound wherever a current table is read: the
-   * sort's join first, then before each field's comparison. */
-  for (size_t k : {0u, 1u, 3u, 5u, 8u, 11u, 12u, 13u}) {
-    EXPECT_EQ(GDEFSSQL_DATUM_TEXT, c.binds[1][k].kind) << k;
-    EXPECT_EQ("en", std::string(reinterpret_cast<const char *>(
-        c.binds[1][k].bytes), c.binds[1][k].len)) << k;
+  /* The languages bound: the query's ("en") for a translation row, a
+   * per-language list and an entity's source; the language of no language for
+   * the shared and source rows. */
+  const std::pair<size_t, const char *> langs[] = {{0, ""}, {1, "en"},
+      {3, "en"}, {4, ""}, {6, "en"}, {8, "en"}, {11, ""}, {14, "en"}, {15, "en"},
+      {16, ""}, {17, "en"}, {18, "en"}, {19, ""}, {20, "en"}};
+  for (const auto & l : langs) {
+    EXPECT_EQ(GDEFSSQL_DATUM_TEXT, c.binds[1][l.first].kind) << l.first;
+    EXPECT_EQ(l.second, std::string(reinterpret_cast<const char *>(
+        c.binds[1][l.first].bytes), c.binds[1][l.first].len)) << l.first;
   }
   EXPECT_EQ(GDEFSSQL_DATUM_TEXT, c.binds[1][2].kind);
-  EXPECT_EQ(500, c.binds[1][4].integer);
-  EXPECT_EQ(10, c.binds[1][14].integer);
-  EXPECT_EQ(5, c.binds[1][15].integer);
+  EXPECT_EQ(500, c.binds[1][7].integer);
+  EXPECT_EQ(10, c.binds[1][21].integer);
+  EXPECT_EQ(5, c.binds[1][22].integer);
   /* The total is the same predicate with no order and no page. */
   std::string page = c.text[1];
   std::string where = page.substr(page.find(" WHERE "), page.find(" ORDER BY ") -
       page.find(" WHERE "));
   EXPECT_EQ("SELECT COUNT(*) FROM \"t1_e\" \"a0\" JOIN \"t1_n\" \"a1\" ON "
             "\"a1\".\"rid\" = \"a0\".\"rid\"" + where, c.text[0]);
-  EXPECT_EQ(13u, c.binds[0].size());
+  EXPECT_EQ(20u, c.binds[0].size());
 }
 
 /* Every constant of a random query is a parameter: the text lexes in the
@@ -512,9 +531,9 @@ TEST_F(Compile, MoreParametersThanTheEngineTakesIsALimit) {
   Q b;
   std::vector<const GDEFSTOR_QueryNode *> four;
   for (int k = 0; k < 4; k++) {
-    four.push_back(b.Cmp(GDEFSTOR_QUERY_IN, b.FieldOp("number"), b.Vals(many)));
+    four.push_back(b.Cmp(GDEFSTOR_QUERY_IN, b.FieldOp("lines.sku"), b.Vals(many)));
   }
-  four.push_back(b.Cmp(GDEFSTOR_QUERY_IN, b.FieldOp("number"),
+  four.push_back(b.Cmp(GDEFSTOR_QUERY_IN, b.FieldOp("lines.sku"),
       b.Vals({Txt("a"), Txt("b")})));
   GDEFSTOR_Query q = Query(b.Op(GDEFSTOR_QUERY_OR, four));
   Planned p;

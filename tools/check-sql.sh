@@ -350,20 +350,28 @@ plant rebuild-clears-records src/backend.c testConformance \
 # A predicate reading another language: a field's subquery over the current
 # table loses its language condition, so it reads every language's items.
 plant language-other-read src/compile.c testConformance \
-  'ModelLanguage.AQueryReadsOnlyItsLanguage ModelLanguageSweep.SeededHistoriesAgreeWithAModel' \
-  '  gdefssql_sb_kw(q->sb, " WHERE ");
-  in_language(q, f->owner, a);
+  'ModelLanguage.AQueryReadsOnlyItsLanguage' \
+  '    lang_param(q, f->owner);
+  } else {
+    in_rows(q, f, a);
+  }
   gdefssql_sb_kw(q->sb, " AND ");
-  if (l->kind == SRC_VALUES || r->kind == SRC_VALUES) {' \
-  '  gdefssql_sb_kw(q->sb, " WHERE ");
-  if (l->kind == SRC_VALUES || r->kind == SRC_VALUES) {'
+  condition(q, f, c, a);' \
+  '    gdefssql_sb_col(q->sb, a, "lang");
+  } else {
+    in_rows(q, f, a);
+  }
+  gdefssql_sb_kw(q->sb, " AND ");
+  condition(q, f, c, a);'
 
-# A sort reading another language: the sort's join to the root group loses
-# its language, so an entity sorts by (and is listed once per) any language.
+# A sort reading another language: the sort's join to the root's translation
+# loses its language, so an entity sorts by (and is listed once per) any one.
 plant language-other-sort src/compile.c testConformance \
-  'ModelLanguage.AQueryReadsOnlyItsLanguage ModelLanguage.AnEntityWithNoTreeInTheLanguageMatchesNoField' \
-  '    gdefssql_sb_kw(q->sb, " AND ");
-    in_language(q, main, "a2");' \
+  'ModelLanguage.AQueryReadsOnlyItsLanguage' \
+  '      gdefssql_sb_kw(q->sb, " AND ");
+      gdefssql_sb_col(q->sb, "r2", "lang");
+      gdefssql_sb_kw(q->sb, " = ");
+      lang_param(q, main);' \
   ''
 
 plant_control testConformance 'ModelQuery.*'

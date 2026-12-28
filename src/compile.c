@@ -36,10 +36,13 @@
  *   key and whose subquery selects keys cannot be UNKNOWN; neither can
  *   `EXISTS`; a nullable column is guarded with `IS NOT NULL`.
  *
- * And one rule of scope: **one language.** Every read of a current table, in
- * a predicate, an EXISTS or the sort's join, names the query's language
- * (`c.lang = ?`), so a field reads that language's items and no other's, and
- * an entity with no tree in it has no item to match and sorts as no value.
+ * And one rule of values: **one language's view.** A row of a shared group
+ * with the empty language is the item itself; one with a tag is that
+ * language's translation; a row of a per-language list carries its list's
+ * language (model.h). So, in the query's language L, a shared field reads the
+ * '' rows, a per-language one the rows of L, and a translatable one the
+ * translation of L, or the '' row's value when L is the entity's source.
+ * Every read of a current table says which (`c.lang = ?`).
  */
 
 #include <ghoti.io/defiant-storage-sql/macros.h>
@@ -78,6 +81,8 @@ typedef struct Src {
   const Scope * owner;
   uint32_t grp;
   uint32_t col;
+  int localized; /* a per-language list's: the rows of the language */
+  int trans;     /* translatable: the translation, or the source's value */
   int empty; /* EMPTY_IF_NONE: no value reads as the empty text */
   /* SCALAR */
   const char * alias;
@@ -144,6 +149,28 @@ static int resolve_field(const GDEFSTOR_Type * t, const char * path,
 static void resolve_kind(Qc * q, const GDEFSTOR_QueryOperand * o,
     const Scope * s, int is_outer, Src * out);
 
+/* Whether field @p f is per-language or sits under one. */
+static int field_localized(const GDEFSTOR_Type * t,
+    const GDEFSTOR_FieldInfo * f) {
+  GDEFSTOR_FieldInfo at = *f;
+  for (;;) {
+    if ((at.flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0) {
+      return 1;
+    }
+    if (at.parent == GDEFSTOR_TYPE_ROOT) {
+      return 0;
+    }
+    {
+      size_t parent = at.parent;
+      memset(&at, 0, sizeof at);
+      at.size = sizeof at;
+      if (gdefstor_type_field(t, parent, &at) != GDEFSTOR_OK) {
+        return 0;
+      }
+    }
+  }
+}
+
 static void resolve(Qc * q, const GDEFSTOR_QueryOperand * o,
     const Scope * here, const Scope * outer, Src * out) {
   int is_outer = (o->flags & GDEFSTOR_QUERY_OUTER) != 0;
@@ -198,6 +225,9 @@ static void resolve_kind(Qc * q, const GDEFSTOR_QueryOperand * o,
       out->grp = f.in_group;
       out->col = f.column;
     }
+    out->localized = field_localized(s->type, &f);
+    out->trans =
+        !out->localized && (f.flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0;
     return;
   }
   case GDEFSTOR_QUERY_VALUES: {
@@ -336,16 +366,13 @@ static void value_param(Qc * q, const GDEFSTOR_Value * v) {
   gdefssql_sb_param(q->sb, &d);
 }
 
-/* `alias.lang = ?`, the language @p s reads (the query's, or an EXISTS's
- * own): what scopes every current-table read to one language's items. */
-static void in_language(Qc * q, const Scope * s, const char * alias) {
+/* The language @p s reads (the query's, or an EXISTS's own), bound. */
+static void lang_param(Qc * q, const Scope * s) {
   GDEFSSQL_Datum d;
   memset(&d, 0, sizeof d);
   d.kind = GDEFSSQL_DATUM_TEXT;
   d.bytes = (const uint8_t *)s->lang;
   d.len = s->lang_len;
-  gdefssql_sb_col(q->sb, alias, "lang");
-  gdefssql_sb_kw(q->sb, " = ");
   gdefssql_sb_param(q->sb, &d);
 }
 
@@ -357,6 +384,18 @@ static void empty_param(Qc * q) {
   d.bytes = (const uint8_t *)"";
   d.len = 0;
   gdefssql_sb_param(q->sb, &d);
+}
+
+/* `alias.lang = ?`: the rows of @p f's group that hold its items, the '' rows
+ * of a shared group, the language's own of a per-language one. */
+static void in_rows(Qc * q, const Src * f, const char * alias) {
+  gdefssql_sb_col(q->sb, alias, "lang");
+  gdefssql_sb_kw(q->sb, " = ");
+  if (f->localized) {
+    lang_param(q, f->owner);
+  } else {
+    empty_param(q);
+  }
 }
 
 /* The column of a FIELD source, under alias @p alias. */
@@ -436,49 +475,158 @@ static void against_values(Qc * q, int op, const Src * l, const Src * r,
   gdefssql_sb_kw(q->sb, ")");
 }
 
-/* owner.rid IN (SELECT a.ent FROM tN_cG a WHERE <cond>): some current item
- * of the field's group has a value standing in the relation. */
-static void field_in(Qc * q, int op, const Src * l, const Src * r) {
-  const Src * f = l->kind == SRC_FIELD ? l : r;
+/* What one item of a field must satisfy: @p op between @p l and @p r, or
+ * (op 0) that it has a value. */
+typedef struct Cond {
+  int op;
+  const Src * l;
+  const Src * r;
+} Cond;
+
+static void condition(Qc * q, const Src * f, const Cond * c,
+    const char * a) {
+  if (c->op == 0) {
+    field_col(q, a, f);
+    gdefssql_sb_kw(q->sb, " IS NOT NULL");
+  } else if (c->l->kind == SRC_VALUES || c->r->kind == SRC_VALUES) {
+    against_values(q, c->op, c->l, c->r, a);
+  } else {
+    /* A scalar is one value: a NULL one compares UNKNOWN, which selects
+     * no item, so the IN is false, as an empty set is. */
+    side(q, c->l, a, 0);
+    gdefssql_sb_kw(q->sb, sql_op(c->op));
+    side(q, c->r, a, 0);
+  }
+}
+
+/* SELECT a.ent FROM tN_cG a [JOIN the entity, when @p of_source] WHERE
+ * a.lang = ? AND <cond>. */
+static void branch(Qc * q, const Src * f, const Cond * c, int of_source) {
   char a[GDEFSSQL_NAME_CAP];
+  char x[GDEFSSQL_NAME_CAP];
   char t[GDEFSSQL_NAME_CAP];
   next_alias(q, a);
-  gdefssql_sb_kw(q->sb, "(");
-  gdefssql_sb_col(q->sb, f->owner->e, "rid");
-  gdefssql_sb_kw(q->sb, " IN (SELECT ");
+  gdefssql_sb_kw(q->sb, "SELECT ");
   gdefssql_sb_col(q->sb, a, "ent");
   gdefssql_sb_kw(q->sb, " FROM ");
   gdefssql_name_table(t, f->owner->tno, GDEFSSQL_ROLE_CURRENT, f->grp);
   gdefssql_sb_table(q->sb, t);
   gdefssql_sb_kw(q->sb, " ");
   gdefssql_sb_ident(q->sb, a);
-  gdefssql_sb_kw(q->sb, " WHERE ");
-  in_language(q, f->owner, a);
-  gdefssql_sb_kw(q->sb, " AND ");
-  if (l->kind == SRC_VALUES || r->kind == SRC_VALUES) {
-    against_values(q, op, l, r, a);
-  } else {
-    /* A scalar is one value: a NULL one compares UNKNOWN, which selects
-     * no item, so the IN is false, as an empty set is. */
-    side(q, l, a, 0);
-    gdefssql_sb_kw(q->sb, sql_op(op));
-    side(q, r, a, 0);
+  if (of_source) {
+    next_alias(q, x);
+    gdefssql_sb_kw(q->sb, " JOIN ");
+    gdefssql_name_table(t, f->owner->tno, GDEFSSQL_ROLE_ENTITY, 0);
+    gdefssql_sb_table(q->sb, t);
+    gdefssql_sb_kw(q->sb, " ");
+    gdefssql_sb_ident(q->sb, x);
+    gdefssql_sb_kw(q->sb, " ON ");
+    gdefssql_sb_col(q->sb, x, "rid");
+    gdefssql_sb_kw(q->sb, " = ");
+    gdefssql_sb_col(q->sb, a, "ent");
+    gdefssql_sb_kw(q->sb, " AND ");
+    gdefssql_sb_col(q->sb, x, "srclang");
+    gdefssql_sb_kw(q->sb, " = ");
+    lang_param(q, f->owner);
   }
-  gdefssql_sb_kw(q->sb, "))");
+  gdefssql_sb_kw(q->sb, " WHERE ");
+  if (f->trans && !of_source) {
+    gdefssql_sb_col(q->sb, a, "lang");
+    gdefssql_sb_kw(q->sb, " = ");
+    lang_param(q, f->owner);
+  } else {
+    in_rows(q, f, a);
+  }
+  gdefssql_sb_kw(q->sb, " AND ");
+  condition(q, f, c, a);
+}
+
+/* owner.rid IN (SELECT ...): some current item of the field's group satisfies
+ * the condition. A translatable value is in the language's translation, or,
+ * for an entity whose source the language is, in the '' row: two branches,
+ * each able to use the column's index. */
+static void member(Qc * q, const Src * f, const Cond * c) {
+  gdefssql_sb_col(q->sb, f->owner->e, "rid");
+  gdefssql_sb_kw(q->sb, " IN (");
+  branch(q, f, c, 0);
+  if (f->trans) {
+    gdefssql_sb_kw(q->sb, " UNION ALL ");
+    branch(q, f, c, 1);
+  }
+  gdefssql_sb_kw(q->sb, ")");
+}
+
+static void field_in(Qc * q, int op, const Src * l, const Src * r) {
+  Cond c;
+  c.op = op;
+  c.l = l;
+  c.r = r;
+  gdefssql_sb_kw(q->sb, "(");
+  member(q, l->kind == SRC_FIELD ? l : r, &c);
+  gdefssql_sb_kw(q->sb, ")");
+}
+
+/* LEFT JOIN tN_cG ta ON ta.ent = a.ent AND ta.lang = ? AND ta.item = a.item:
+ * the translation of item @p a of a translatable field. */
+static void join_translation(Qc * q, const Src * f, const char * a,
+    const char * ta) {
+  char t[GDEFSSQL_NAME_CAP];
+  gdefssql_sb_kw(q->sb, " LEFT JOIN ");
+  gdefssql_name_table(t, f->owner->tno, GDEFSSQL_ROLE_CURRENT, f->grp);
+  gdefssql_sb_table(q->sb, t);
+  gdefssql_sb_kw(q->sb, " ");
+  gdefssql_sb_ident(q->sb, ta);
+  gdefssql_sb_kw(q->sb, " ON ");
+  gdefssql_sb_col(q->sb, ta, "ent");
+  gdefssql_sb_kw(q->sb, " = ");
+  gdefssql_sb_col(q->sb, a, "ent");
+  gdefssql_sb_kw(q->sb, " AND ");
+  gdefssql_sb_col(q->sb, ta, "lang");
+  gdefssql_sb_kw(q->sb, " = ");
+  lang_param(q, f->owner);
+  gdefssql_sb_kw(q->sb, " AND ");
+  gdefssql_sb_col(q->sb, ta, "item");
+  gdefssql_sb_kw(q->sb, " = ");
+  gdefssql_sb_col(q->sb, a, "item");
+}
+
+/* The value of item @p a in the language: its column, or, translatable,
+ * COALESCE(ta.c, CASE WHEN e.srclang = ? THEN a.c END). */
+static void value_of(Qc * q, const Src * f, const char * a, const char * ta) {
+  if (!f->trans) {
+    field_col(q, a, f);
+    return;
+  }
+  gdefssql_sb_kw(q->sb, "COALESCE(");
+  field_col(q, ta, f);
+  gdefssql_sb_kw(q->sb, ", CASE WHEN ");
+  gdefssql_sb_col(q->sb, f->owner->e, "srclang");
+  gdefssql_sb_kw(q->sb, " = ");
+  lang_param(q, f->owner);
+  gdefssql_sb_kw(q->sb, " THEN ");
+  field_col(q, a, f);
+  gdefssql_sb_kw(q->sb, " END)");
 }
 
 /* Two fields: some item of each, a pair in the relation. */
 static void field_field(Qc * q, int op, const Src * l, const Src * r) {
   char a[GDEFSSQL_NAME_CAP];
   char b[GDEFSSQL_NAME_CAP];
+  char ta[GDEFSSQL_NAME_CAP];
+  char tb[GDEFSSQL_NAME_CAP];
   char t[GDEFSSQL_NAME_CAP];
   next_alias(q, a);
   next_alias(q, b);
+  next_alias(q, ta);
+  next_alias(q, tb);
   gdefssql_sb_kw(q->sb, "EXISTS (SELECT NULL FROM ");
   gdefssql_name_table(t, l->owner->tno, GDEFSSQL_ROLE_CURRENT, l->grp);
   gdefssql_sb_table(q->sb, t);
   gdefssql_sb_kw(q->sb, " ");
   gdefssql_sb_ident(q->sb, a);
+  if (l->trans) {
+    join_translation(q, l, a, ta);
+  }
   gdefssql_sb_kw(q->sb, " JOIN ");
   gdefssql_name_table(t, r->owner->tno, GDEFSSQL_ROLE_CURRENT, r->grp);
   gdefssql_sb_table(q->sb, t);
@@ -489,17 +637,20 @@ static void field_field(Qc * q, int op, const Src * l, const Src * r) {
   gdefssql_sb_kw(q->sb, " = ");
   gdefssql_sb_col(q->sb, r->owner->e, "rid");
   gdefssql_sb_kw(q->sb, " AND ");
-  in_language(q, r->owner, b);
+  in_rows(q, r, b);
+  if (r->trans) {
+    join_translation(q, r, b, tb);
+  }
   gdefssql_sb_kw(q->sb, " WHERE ");
   gdefssql_sb_col(q->sb, a, "ent");
   gdefssql_sb_kw(q->sb, " = ");
   gdefssql_sb_col(q->sb, l->owner->e, "rid");
   gdefssql_sb_kw(q->sb, " AND ");
-  in_language(q, l->owner, a);
+  in_rows(q, l, a);
   gdefssql_sb_kw(q->sb, " AND ");
-  field_col(q, a, l);
+  value_of(q, l, a, ta);
   gdefssql_sb_kw(q->sb, sql_op(op));
-  field_col(q, b, r);
+  value_of(q, r, b, tb);
   gdefssql_sb_kw(q->sb, ")");
 }
 
@@ -524,27 +675,16 @@ static void scalar_cmp(Qc * q, int op, const Src * l, const Src * r) {
   gdefssql_sb_kw(q->sb, ")");
 }
 
-/* `(NOT owner.rid IN (SELECT a.ent FROM tN_cG a WHERE a.lang = ? AND a.vC IS
- * NOT NULL))`: the field has no value in its scope's language. Two-valued:
- * keys against keys. */
+/* `(NOT owner.rid IN (...))` of the items with a value: the field has no value
+ * in its scope's language. Two-valued: keys against keys. */
 static void field_none(Qc * q, const Src * f) {
-  char a[GDEFSSQL_NAME_CAP];
-  char t[GDEFSSQL_NAME_CAP];
-  next_alias(q, a);
+  Cond c;
+  c.op = 0;
+  c.l = NULL;
+  c.r = NULL;
   gdefssql_sb_kw(q->sb, "(NOT ");
-  gdefssql_sb_col(q->sb, f->owner->e, "rid");
-  gdefssql_sb_kw(q->sb, " IN (SELECT ");
-  gdefssql_sb_col(q->sb, a, "ent");
-  gdefssql_sb_kw(q->sb, " FROM ");
-  gdefssql_name_table(t, f->owner->tno, GDEFSSQL_ROLE_CURRENT, f->grp);
-  gdefssql_sb_table(q->sb, t);
-  gdefssql_sb_kw(q->sb, " ");
-  gdefssql_sb_ident(q->sb, a);
-  gdefssql_sb_kw(q->sb, " WHERE ");
-  in_language(q, f->owner, a);
-  gdefssql_sb_kw(q->sb, " AND ");
-  field_col(q, a, f);
-  gdefssql_sb_kw(q->sb, " IS NOT NULL))");
+  member(q, f, &c);
+  gdefssql_sb_kw(q->sb, ")");
 }
 
 /* The field has the empty text as a value of its own. */
@@ -673,54 +813,26 @@ static void compare_plain(Qc * q, int op, const Src * l, const Src * r) {
 
 /* ---- blind-index equality ------------------------------------------------- */
 
-/* owner.rid IN (SELECT b.ent FROM tN_b b JOIN tN_cG c ON c.ent = b.ent AND
- * c.item = b.item AND c.vfrom = b.vfrom WHERE b.fld = ? AND b.mac = ?): a
- * blind row of this field with this MAC whose version is an item's current
- * one. The join on vfrom is what keeps an older version's MAC from matching;
- * the (fld, mac) index drives it. Two-valued: keys IN keys. */
-static void blind_in(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
-    const Scope * outer) {
-  const GDEFSTOR_QueryOperand * l = &n->left;
-  const GDEFSTOR_QueryOperand * r = &n->right;
-  GDEFSTOR_FieldInfo f;
-  size_t at = 0;
+/* SELECT b.ent FROM tN_b b JOIN tN_cG c ON c.ent = b.ent AND c.item = b.item
+ * AND c.vfrom = b.vfrom AND c.lang = b.lang [JOIN the entity, when
+ * @p of_source] WHERE b.lang = ? AND b.fld = ? AND b.mac = ?. */
+static void blind_branch(Qc * q, const Src * f, uint32_t grp, uint32_t fld,
+    const GDEFSSQL_Datum * mac, int of_source) {
   char a[GDEFSSQL_NAME_CAP];
   char c[GDEFSSQL_NAME_CAP];
+  char x[GDEFSSQL_NAME_CAP];
   char t[GDEFSSQL_NAME_CAP];
-  GDEFSSQL_Datum mac;
-  uint32_t grp;
-  (void)outer;
-  if (n->child_count != 0 || l->kind != GDEFSTOR_QUERY_FIELD ||
-      l->flags != 0 || r->kind != GDEFSTOR_QUERY_CONST || r->flags != 0 ||
-      r->text_count != 1 || r->texts == NULL || r->texts[0].bytes == NULL ||
-      r->texts[0].len != GDEFSTOR_BLIND_MAC_BYTES || l->field == NULL ||
-      gdefstor_type_find(here->type, l->field, l->field_len, &at) !=
-          GDEFSTOR_OK) {
-    refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
-    return;
-  }
-  memset(&f, 0, sizeof f);
-  f.size = sizeof f;
-  if (gdefstor_type_field(here->type, at, &f) != GDEFSTOR_OK ||
-      f.type == GDEFSTOR_FIELD_GROUP || f.retired ||
-      (f.flags & GDEFSTOR_FIELD_PERSONAL) == 0) {
-    refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
-    return;
-  }
-  grp = (f.flags & GDEFSTOR_FIELD_MULTIPLE) != 0 ? f.group : f.in_group;
   next_alias(q, a);
   next_alias(q, c);
-  gdefssql_sb_kw(q->sb, "(");
-  gdefssql_sb_col(q->sb, here->e, "rid");
-  gdefssql_sb_kw(q->sb, " IN (SELECT ");
+  gdefssql_sb_kw(q->sb, "SELECT ");
   gdefssql_sb_col(q->sb, a, "ent");
   gdefssql_sb_kw(q->sb, " FROM ");
-  gdefssql_name_table(t, here->tno, GDEFSSQL_ROLE_BLIND, 0);
+  gdefssql_name_table(t, f->owner->tno, GDEFSSQL_ROLE_BLIND, 0);
   gdefssql_sb_table(q->sb, t);
   gdefssql_sb_kw(q->sb, " ");
   gdefssql_sb_ident(q->sb, a);
   gdefssql_sb_kw(q->sb, " JOIN ");
-  gdefssql_name_table(t, here->tno, GDEFSSQL_ROLE_CURRENT, grp);
+  gdefssql_name_table(t, f->owner->tno, GDEFSSQL_ROLE_CURRENT, grp);
   gdefssql_sb_table(q->sb, t);
   gdefssql_sb_kw(q->sb, " ");
   gdefssql_sb_ident(q->sb, c);
@@ -740,20 +852,89 @@ static void blind_in(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
   gdefssql_sb_col(q->sb, c, "lang");
   gdefssql_sb_kw(q->sb, " = ");
   gdefssql_sb_col(q->sb, a, "lang");
+  if (of_source) {
+    next_alias(q, x);
+    gdefssql_sb_kw(q->sb, " JOIN ");
+    gdefssql_name_table(t, f->owner->tno, GDEFSSQL_ROLE_ENTITY, 0);
+    gdefssql_sb_table(q->sb, t);
+    gdefssql_sb_kw(q->sb, " ");
+    gdefssql_sb_ident(q->sb, x);
+    gdefssql_sb_kw(q->sb, " ON ");
+    gdefssql_sb_col(q->sb, x, "rid");
+    gdefssql_sb_kw(q->sb, " = ");
+    gdefssql_sb_col(q->sb, a, "ent");
+    gdefssql_sb_kw(q->sb, " AND ");
+    gdefssql_sb_col(q->sb, x, "srclang");
+    gdefssql_sb_kw(q->sb, " = ");
+    lang_param(q, f->owner);
+  }
   gdefssql_sb_kw(q->sb, " WHERE ");
-  in_language(q, here, a);
+  if (f->trans && !of_source) {
+    gdefssql_sb_col(q->sb, a, "lang");
+    gdefssql_sb_kw(q->sb, " = ");
+    lang_param(q, f->owner);
+  } else {
+    in_rows(q, f, a);
+  }
   gdefssql_sb_kw(q->sb, " AND ");
   gdefssql_sb_col(q->sb, a, "fld");
   gdefssql_sb_kw(q->sb, " = ");
-  gdefssql_sb_int(q->sb, f.id);
+  gdefssql_sb_int(q->sb, fld);
   gdefssql_sb_kw(q->sb, " AND ");
   gdefssql_sb_col(q->sb, a, "mac");
   gdefssql_sb_kw(q->sb, " = ");
+  gdefssql_sb_param(q->sb, mac);
+}
+
+/* owner.rid IN (SELECT ...): a blind row of this field with this MAC whose
+ * version is an item's current one, in the rows the query's language reads
+ * (two branches for a translatable field, as a value's). The join on vfrom is
+ * what keeps an older version's MAC from matching; the (fld, mac) index
+ * drives it. Two-valued: keys IN keys. */
+static void blind_in(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
+    const Scope * outer) {
+  const GDEFSTOR_QueryOperand * l = &n->left;
+  const GDEFSTOR_QueryOperand * r = &n->right;
+  GDEFSTOR_FieldInfo f;
+  size_t at = 0;
+  GDEFSSQL_Datum mac;
+  uint32_t grp;
+  Src src;
+  (void)outer;
+  if (n->child_count != 0 || l->kind != GDEFSTOR_QUERY_FIELD ||
+      l->flags != 0 || r->kind != GDEFSTOR_QUERY_CONST || r->flags != 0 ||
+      r->text_count != 1 || r->texts == NULL || r->texts[0].bytes == NULL ||
+      r->texts[0].len != GDEFSTOR_BLIND_MAC_BYTES || l->field == NULL ||
+      gdefstor_type_find(here->type, l->field, l->field_len, &at) !=
+          GDEFSTOR_OK) {
+    refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
+    return;
+  }
+  memset(&f, 0, sizeof f);
+  f.size = sizeof f;
+  if (gdefstor_type_field(here->type, at, &f) != GDEFSTOR_OK ||
+      f.type == GDEFSTOR_FIELD_GROUP || f.retired ||
+      (f.flags & GDEFSTOR_FIELD_PERSONAL) == 0) {
+    refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
+    return;
+  }
+  grp = (f.flags & GDEFSTOR_FIELD_MULTIPLE) != 0 ? f.group : f.in_group;
+  memset(&src, 0, sizeof src);
+  src.owner = here;
+  src.localized = field_localized(here->type, &f);
+  src.trans = !src.localized && (f.flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0;
   memset(&mac, 0, sizeof mac);
   mac.kind = GDEFSSQL_DATUM_BYTES;
   mac.bytes = r->texts[0].bytes;
   mac.len = GDEFSTOR_BLIND_MAC_BYTES;
-  gdefssql_sb_param(q->sb, &mac);
+  gdefssql_sb_kw(q->sb, "(");
+  gdefssql_sb_col(q->sb, here->e, "rid");
+  gdefssql_sb_kw(q->sb, " IN (");
+  blind_branch(q, &src, grp, f.id, &mac, 0);
+  if (src.trans) {
+    gdefssql_sb_kw(q->sb, " UNION ALL ");
+    blind_branch(q, &src, grp, f.id, &mac, 1);
+  }
   gdefssql_sb_kw(q->sb, "))");
 }
 
@@ -904,30 +1085,34 @@ static void node(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
 /* ---- the statements ------------------------------------------------------- */
 
 /* The sort key's expression; *nullable when it can be no value. */
-/* (SELECT c.v0 FROM tN_cG c WHERE c.ent = e.rid AND c.lang = ? AND c.v0 IS
- * NOT NULL ORDER BY c.ord, c.item LIMIT ? OFFSET ?), bound 1 and 0: a root
- * multiple's first value. */
-static void first_item(Qc * q, const Scope * main, const GDEFSTOR_FieldInfo * f) {
+/* (SELECT <value> FROM tN_cG c [LEFT JOIN the translation] WHERE c.ent =
+ * e.rid AND c.lang = ? AND <value> IS NOT NULL ORDER BY c.ord, c.item LIMIT ?
+ * OFFSET ?), bound 1 and 0: a root multiple's first value, in the order its
+ * items have. */
+static void first_item(Qc * q, const Src * f) {
   char a[GDEFSSQL_NAME_CAP];
+  char ta[GDEFSSQL_NAME_CAP];
   char t[GDEFSSQL_NAME_CAP];
-  char col[GDEFSSQL_NAME_CAP];
   next_alias(q, a);
-  gdefssql_name_column(col, 0, 0);
+  next_alias(q, ta);
   gdefssql_sb_kw(q->sb, "(SELECT ");
-  gdefssql_sb_col(q->sb, a, col);
+  value_of(q, f, a, ta);
   gdefssql_sb_kw(q->sb, " FROM ");
-  gdefssql_name_table(t, main->tno, GDEFSSQL_ROLE_CURRENT, f->group);
+  gdefssql_name_table(t, f->owner->tno, GDEFSSQL_ROLE_CURRENT, f->grp);
   gdefssql_sb_table(q->sb, t);
   gdefssql_sb_kw(q->sb, " ");
   gdefssql_sb_ident(q->sb, a);
+  if (f->trans) {
+    join_translation(q, f, a, ta);
+  }
   gdefssql_sb_kw(q->sb, " WHERE ");
   gdefssql_sb_col(q->sb, a, "ent");
   gdefssql_sb_kw(q->sb, " = ");
-  gdefssql_sb_col(q->sb, main->e, "rid");
+  gdefssql_sb_col(q->sb, f->owner->e, "rid");
   gdefssql_sb_kw(q->sb, " AND ");
-  in_language(q, main, a);
+  in_rows(q, f, a);
   gdefssql_sb_kw(q->sb, " AND ");
-  gdefssql_sb_col(q->sb, a, col);
+  value_of(q, f, a, ta);
   gdefssql_sb_kw(q->sb, " IS NOT NULL ORDER BY ");
   gdefssql_sb_col(q->sb, a, "ord");
   gdefssql_sb_kw(q->sb, ", ");
@@ -952,7 +1137,7 @@ static void sort_key(Qc * q, const GDEFSTOR_QuerySort * s, const Scope * main,
   }
   if (o->kind == GDEFSTOR_QUERY_FIELD) {
     GDEFSTOR_FieldInfo f;
-    char col[GDEFSSQL_NAME_CAP];
+    Src src;
     /* One value per entity: a single field of the root group, or (FIRST) a
      * multiple scalar one's first item. */
     if (!resolve_field(main->type, o->field, o->field_len, &f) ||
@@ -968,11 +1153,19 @@ static void sort_key(Qc * q, const GDEFSTOR_QuerySort * s, const Scope * main,
       /* No value sorts as the empty text, tied with it. */
       gdefssql_sb_kw(q->sb, "COALESCE(");
     }
+    memset(&src, 0, sizeof src);
+    src.kind = SRC_FIELD;
+    src.owner = main;
+    src.grp = first ? f.group : f.in_group;
+    src.col = first ? 0 : f.column;
+    src.localized = field_localized(main->type, &f);
+    src.trans =
+        !src.localized && (f.flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0;
     if (first) {
-      first_item(q, main, &f);
+      first_item(q, &src);
     } else {
-      gdefssql_name_column(col, f.column, 0);
-      gdefssql_sb_col(q->sb, "a2", col);
+      /* a2 is the root's '' row, r2 its translation. */
+      value_of(q, &src, "a2", "r2");
     }
     if (empty) {
       gdefssql_sb_kw(q->sb, ", ");
@@ -999,20 +1192,31 @@ static void sort_key(Qc * q, const GDEFSTOR_QuerySort * s, const Scope * main,
   refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
 }
 
-static int needs_root(const GDEFSTOR_Query * query) {
+/* Whether a sort reads the root row, and (*translated) its translation. */
+static int needs_root(const Scope * main, const GDEFSTOR_Query * query,
+    int * translated) {
   size_t i;
+  int root = 0;
+  *translated = 0;
   for (i = 0; i < query->sort_count; i++) {
-    if (query->sorts[i].key.kind == GDEFSTOR_QUERY_FIELD &&
-        (query->sorts[i].key.flags & GDEFSTOR_QUERY_FIRST) == 0) {
-      return 1;
+    const GDEFSTOR_QueryOperand * o = &query->sorts[i].key;
+    GDEFSTOR_FieldInfo f;
+    if (o->kind == GDEFSTOR_QUERY_FIELD &&
+        (o->flags & GDEFSTOR_QUERY_FIRST) == 0) {
+      root = 1;
+      if (resolve_field(main->type, o->field, o->field_len, &f) &&
+          (f.flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0) {
+        *translated = 1;
+      }
     }
   }
-  return 0;
+  return root;
 }
 
 static void statement(Qc * q, const Scope * main, int page) {
   const GDEFSTOR_Query * query = q->plan->query;
   size_t i;
+  int translated = 0;
   /* a0 and a1 are the queried entity and its state, a2 its root item; the
    * predicate's aliases start at a3 in both statements. */
   q->alias = 3;
@@ -1025,7 +1229,7 @@ static void statement(Qc * q, const Scope * main, int page) {
     gdefssql_sb_kw(q->sb, " FROM ");
   }
   scope_tables(q, main);
-  if (page && needs_root(query)) {
+  if (page && needs_root(main, query, &translated)) {
     char t[GDEFSSQL_NAME_CAP];
     gdefssql_sb_kw(q->sb, " LEFT JOIN ");
     gdefssql_name_table(t, main->tno, GDEFSSQL_ROLE_CURRENT, 0);
@@ -1036,10 +1240,27 @@ static void statement(Qc * q, const Scope * main, int page) {
     gdefssql_sb_col(q->sb, "a2", "ent");
     gdefssql_sb_kw(q->sb, " = ");
     gdefssql_sb_col(q->sb, main->e, "rid");
-    /* In the ON, not the WHERE: an entity with no root in the language
-     * stays, with no value to sort by. */
+    /* In the ON, not the WHERE: an entity with no root yet stays, with no
+     * value to sort by. */
     gdefssql_sb_kw(q->sb, " AND ");
-    in_language(q, main, "a2");
+    gdefssql_sb_col(q->sb, "a2", "lang");
+    gdefssql_sb_kw(q->sb, " = ");
+    empty_param(q);
+    if (translated) {
+      gdefssql_sb_kw(q->sb, " LEFT JOIN ");
+      gdefssql_name_table(t, main->tno, GDEFSSQL_ROLE_CURRENT, 0);
+      gdefssql_sb_table(q->sb, t);
+      gdefssql_sb_kw(q->sb, " ");
+      gdefssql_sb_ident(q->sb, "r2");
+      gdefssql_sb_kw(q->sb, " ON ");
+      gdefssql_sb_col(q->sb, "r2", "ent");
+      gdefssql_sb_kw(q->sb, " = ");
+      gdefssql_sb_col(q->sb, main->e, "rid");
+      gdefssql_sb_kw(q->sb, " AND ");
+      gdefssql_sb_col(q->sb, "r2", "lang");
+      gdefssql_sb_kw(q->sb, " = ");
+      lang_param(q, main);
+    }
   }
   if (query->where != NULL) {
     gdefssql_sb_kw(q->sb, " WHERE ");
