@@ -2096,9 +2096,11 @@ static GDEFSTOR_Result m_draft_put(void * ctx, void * txn,
   return upsert(&x->cx, "dss_draft", kv, 5, 1);
 }
 
-/* Visit drafts: one public id, or (NULL) all. *out_seen counts them. */
+/* Visit drafts: one public id, one type's (@p pid NULL and @p type set), or
+ * (both NULL) all. *out_seen counts them. */
 static GDEFSTOR_Result visit_drafts(Cx * c, const char * pid, size_t pid_len,
-    const GDEFSTOR_ModelVisitor * visitor, int * out_seen) {
+    const char * type, size_t type_len, const GDEFSTOR_ModelVisitor * visitor,
+    int * out_seen) {
   Sb sb;
   St s;
   int row = 0;
@@ -2119,6 +2121,9 @@ static GDEFSTOR_Result visit_drafts(Cx * c, const char * pid, size_t pid_len,
   if (pid != NULL) {
     GDEFSSQL_Datum v = dbytes(GDEFSSQL_DATUM_TEXT, pid, pid_len);
     where_eq(&sb, " WHERE ", "pid", &v);
+  } else if (type != NULL) {
+    GDEFSSQL_Datum v = dbytes(GDEFSSQL_DATUM_TEXT, type, type_len);
+    where_eq(&sb, " WHERE ", "type", &v);
   }
   gdefssql_sb_kw(&sb, " ORDER BY ");
   gdefssql_sb_col(&sb, "a0", "pid");
@@ -2184,7 +2189,7 @@ static GDEFSTOR_Result m_draft_get(void * ctx, void * txn, const char * tenant,
   if (r.empty) {
     return GDEFSTOR_ERR_INVALID;
   }
-  rc = visit_drafts(r.c, public_id, public_id_len, visitor, &seen);
+  rc = visit_drafts(r.c, public_id, public_id_len, NULL, 0, visitor, &seen);
   rc = rd_close(&r, rc);
   if (rc == GDEFSTOR_OK && seen == 0) {
     return GDEFSTOR_ERR_INVALID;
@@ -2204,7 +2209,7 @@ static GDEFSTOR_Result m_draft_delete(void * ctx, void * txn,
     return GDEFSTOR_ERR_INVALID;
   }
   memset(&none, 0, sizeof none);
-  rc = visit_drafts(&x->cx, public_id, public_id_len, &none, &seen);
+  rc = visit_drafts(&x->cx, public_id, public_id_len, NULL, 0, &none, &seen);
   if (rc == GDEFSTOR_OK && seen == 0) {
     return GDEFSTOR_ERR_INVALID;
   }
@@ -2742,7 +2747,7 @@ static GDEFSTOR_Result m_dump(void * ctx, const char * tenant,
     int seen = 0;
     rc = dump_types(r.c, visitor);
     if (rc == GDEFSTOR_OK && visitor->draft != NULL) {
-      rc = visit_drafts(r.c, NULL, 0, visitor, &seen);
+      rc = visit_drafts(r.c, NULL, 0, NULL, 0, visitor, &seen);
     }
     if (rc == GDEFSTOR_OK) {
       rc = sys_dump(r.c, visitor);
@@ -2771,6 +2776,159 @@ static GDEFSTOR_Result m_dump(void * ctx, const char * tenant,
     }
   }
   gcu_allocator_free(b->alloc, tnos);
+  return rd_close(&r, rc);
+}
+
+/* ---- what the port checks a write against ---------------------------------- */
+
+static GDEFSTOR_Result m_type_list(void * ctx, void * txn, const char * tenant,
+    size_t tenant_len, const GDEFSTOR_ModelVisitor * visitor) {
+  Back * b = (Back *)ctx;
+  Rd r;
+  GDEFSTOR_Result rc;
+  if (visitor == NULL || visitor->type == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  rc = rd_open(b, (Txn *)txn, tenant, tenant_len, &r);
+  if (rc != GDEFSTOR_OK || r.empty) {
+    return rc;
+  }
+  return rd_close(&r, dump_types(r.c, visitor));
+}
+
+static GDEFSTOR_Result m_draft_list(void * ctx, void * txn,
+    const char * tenant, size_t tenant_len, const char * type, size_t type_len,
+    const GDEFSTOR_ModelVisitor * visitor) {
+  Back * b = (Back *)ctx;
+  Rd r;
+  int seen = 0;
+  GDEFSTOR_Result rc;
+  if (type == NULL || visitor == NULL || visitor->draft == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  rc = rd_open(b, (Txn *)txn, tenant, tenant_len, &r);
+  if (rc != GDEFSTOR_OK || r.empty) {
+    return rc;
+  }
+  rc = visit_drafts(r.c, NULL, 0, type, type_len, visitor, &seen);
+  return rd_close(&r, rc);
+}
+
+/* The values of column @p column in the current table of group @p grp of type
+ * @p tno, with the entity holding each and whether it is deleted. */
+static GDEFSTOR_Result visit_references(Cx * c, uint32_t tno, uint32_t grp,
+    uint32_t column, GDEFSTOR_ModelReferenceFn fn, void * fn_ctx) {
+  char t[GDEFSSQL_NAME_CAP];
+  char col[GDEFSSQL_NAME_CAP];
+  Sb sb;
+  St s;
+  int row = 0;
+  GDEFSTOR_Result rc;
+  gdefssql_name_column(col, column, 0);
+  sb_open(&sb, c);
+  gdefssql_sb_kw(&sb, "SELECT ");
+  gdefssql_sb_col(&sb, "a1", "pid");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a2", "del");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", col);
+  gdefssql_name_table(t, tno, GDEFSSQL_ROLE_CURRENT, grp);
+  from(&sb, t);
+  gdefssql_sb_kw(&sb, " JOIN ");
+  gdefssql_name_table(t, tno, GDEFSSQL_ROLE_ENTITY, 0);
+  gdefssql_sb_table(&sb, t);
+  gdefssql_sb_kw(&sb, " ");
+  gdefssql_sb_ident(&sb, "a1");
+  gdefssql_sb_kw(&sb, " ON ");
+  gdefssql_sb_col(&sb, "a1", "rid");
+  gdefssql_sb_kw(&sb, " = ");
+  gdefssql_sb_col(&sb, "a0", "ent");
+  gdefssql_sb_kw(&sb, " JOIN ");
+  gdefssql_name_table(t, tno, GDEFSSQL_ROLE_NOW, 0);
+  gdefssql_sb_table(&sb, t);
+  gdefssql_sb_kw(&sb, " ");
+  gdefssql_sb_ident(&sb, "a2");
+  gdefssql_sb_kw(&sb, " ON ");
+  gdefssql_sb_col(&sb, "a2", "rid");
+  gdefssql_sb_kw(&sb, " = ");
+  gdefssql_sb_col(&sb, "a0", "ent");
+  gdefssql_sb_kw(&sb, " WHERE ");
+  gdefssql_sb_col(&sb, "a0", col);
+  gdefssql_sb_kw(&sb, " IS NOT NULL");
+  rc = gdefssql_st_open(c, &sb, &s);
+  while (rc == GDEFSTOR_OK) {
+    GDEFSTOR_ModelReference ref;
+    const uint8_t * p = NULL;
+    size_t n = 0;
+    int64_t del = 0;
+    rc = gdefssql_st_step(&s, &row);
+    if (rc != GDEFSTOR_OK || !row) {
+      break;
+    }
+    memset(&ref, 0, sizeof ref);
+    rc = gdefssql_st_bytes(&s, 0, GDEFSSQL_DATUM_TEXT, &p, &n, NULL);
+    ref.public_id = p == NULL ? "" : (const char *)p;
+    ref.public_id_len = n;
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_int(&s, 1, &del, NULL);
+      ref.deleted = del != 0;
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_bytes(&s, 2, GDEFSSQL_DATUM_TEXT, &p, &n, NULL);
+      ref.value = p == NULL ? "" : (const char *)p;
+      ref.value_len = n;
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = fn(fn_ctx, &ref);
+    }
+  }
+  gdefssql_st_close(&s);
+  gdefssql_sb_free(&sb);
+  return rc;
+}
+
+static GDEFSTOR_Result m_reference_values(void * ctx, void * txn,
+    const char * tenant, size_t tenant_len, const GDEFSTOR_Type * type,
+    size_t field, GDEFSTOR_ModelReferenceFn fn, void * fn_ctx) {
+  Back * b = (Back *)ctx;
+  GDEFSTOR_FieldInfo f;
+  GDEFSSQL_Cat cat;
+  const char * name = NULL;
+  size_t name_len = 0;
+  uint32_t tno = 0;
+  uint32_t grp;
+  int found = 0;
+  Rd r;
+  GDEFSTOR_Result rc;
+  memset(&f, 0, sizeof f);
+  f.size = sizeof f;
+  if (type == NULL || fn == NULL ||
+      gdefstor_type_name(type, &name, &name_len) != GDEFSTOR_OK ||
+      gdefstor_type_field(type, field, &f) != GDEFSTOR_OK ||
+      f.type != GDEFSTOR_FIELD_REFERENCE ||
+      (f.flags & GDEFSTOR_FIELD_PERSONAL) != 0) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  grp = (f.flags & GDEFSTOR_FIELD_MULTIPLE) != 0 ? f.group : f.in_group;
+  rc = rd_open(b, (Txn *)txn, tenant, tenant_len, &r);
+  if (rc != GDEFSTOR_OK || r.empty) {
+    return rc;
+  }
+  rc = gdefssql_type_number(r.c, name, name_len, &tno);
+  if (rc == GDEFSTOR_OK && tno != 0) {
+    rc = gdefssql_cat_load(r.c, tno, &cat);
+    if (rc == GDEFSTOR_OK) {
+      const GDEFSSQL_CatGroup * g = gdefssql_cat_group(&cat, grp);
+      size_t i;
+      for (i = 0; g != NULL && i < g->ncols; i++) {
+        found |= g->cols[i].col == f.column;
+      }
+    }
+    gdefssql_cat_free(&cat);
+  }
+  if (rc == GDEFSTOR_OK && found) {
+    rc = visit_references(r.c, tno, grp, f.column, fn, fn_ctx);
+  }
   return rd_close(&r, rc);
 }
 
@@ -4419,6 +4577,9 @@ GDEFSSQL_Result gdefssql_model_backend(const GDEFSSQL_Dialect * dialect,
   out->draft_put = m_draft_put;
   out->draft_get = m_draft_get;
   out->draft_delete = m_draft_delete;
+  out->type_list = m_type_list;
+  out->reference_values = m_reference_values;
+  out->draft_list = m_draft_list;
   out->query = m_query;
   out->rebuild = m_rebuild;
   out->dump = m_dump;
