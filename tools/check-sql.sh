@@ -47,11 +47,9 @@ plantm unvalidated-identifier testSchema 'Schema.HostileNamesNeverReachSqlText' 
   gdefssql_sb_kw(b, b->d->quote_open);' \
   '  gdefssql_sb_kw(b, b->d->quote_open);' \
   src/compile.c \
-  '    out->kind = SRC_FIELD;
-    out->owner = s;' \
-  '    out->kind = SRC_FIELD;
-    out->column = o->field;
-    out->owner = s;' \
+  '    field_source(q, s, at, &f,' \
+  '    out->column = o->field;
+    field_source(q, s, at, &f,' \
   src/compile.c \
   '  char col[GDEFSSQL_NAME_CAP];
   gdefssql_name_column(col, f->col, 0);
@@ -236,9 +234,7 @@ plant mac-in-revision-row-dump src/backend.c testConformance \
 plant blind-equality-older-version src/compile.c testConformance \
   'ModelBlind.EqualityMatchesOnlyTheCurrentVersion' \
   '  gdefssql_sb_kw(q->sb, " AND ");
-  gdefssql_sb_col(q->sb, c, "vfrom");
-  gdefssql_sb_kw(q->sb, " = ");
-  gdefssql_sb_col(q->sb, a, "vfrom");' \
+  same_col(q, it.a, a, "vfrom");' \
   ''
 
 # Blind deletion that misses one type: the last type with a blind table.
@@ -347,45 +343,56 @@ plant rebuild-clears-records src/backend.c testConformance \
 
 # The language axis (story S6a2) -------------------------------------------
 
-# A predicate reading another language: a field's subquery over the current
-# table loses its language condition, so it reads every language's items.
+# A predicate reading another language: the arm that takes a shared row, or
+# the source's value, loses its language condition, so it reads every
+# language's items.
 plant language-other-read src/compile.c testConformance \
-  'ModelLanguage.AQueryReadsOnlyItsLanguage ModelSharedSweep.SeededHistoriesAgreeWithAModel' \
-  '  if (f->localized) {
-    lang_param(q, f->owner);' \
-  '  if (f->localized) {
-    gdefssql_sb_col(q->sb, alias, "lang");' \
-  '    lang_param(q, f->owner);
-  } else {
-    in_rows(q, f, a);
-  }
-  gdefssql_sb_kw(q->sb, " AND ");
-  condition(q, f, c, a);' \
-  '    gdefssql_sb_col(q->sb, a, "lang");
-  } else {
-    in_rows(q, f, a);
-  }
-  gdefssql_sb_kw(q->sb, " AND ");
-  condition(q, f, c, a);'
+  'ModelLanguage.AQueryReadsItsOrderAndThenTheSource ModelSharedSweep.SeededHistoriesAgreeWithAModel' \
+  '  empty_param(q);
+  if (f->trans && f->nlang > 0) {' \
+  '  gdefssql_sb_col(q->sb, it->a, "lang");
+  if (f->trans && f->nlang > 0) {'
 
-# A sort reading another language: the sort's join to the root's translation
-# loses its language, so an entity sorts by (and is listed once per) any one.
+# A sort reading another language: the sort's join to the root row loses its
+# language, so an entity sorts by (and is listed once per) any one.
 plant language-other-sort src/compile.c testConformance \
-  'ModelLanguage.AQueryReadsOnlyItsLanguage' \
-  '      gdefssql_sb_kw(q->sb, " AND ");
-      gdefssql_sb_col(q->sb, "r2", "lang");
-      gdefssql_sb_kw(q->sb, " = ");
-      lang_param(q, main);' \
+  'ModelLanguage.AQueryReadsItsOrderAndThenTheSource' \
+  '    gdefssql_sb_kw(q->sb, " AND ");
+    gdefssql_sb_col(q->sb, "a2", "lang");
+    gdefssql_sb_kw(q->sb, " = ");
+    empty_param(q);' \
   ''
+
+# The source does not stop the order: a language after it is consulted.
+plant source-does-not-stop-the-order src/compile.c testConformance \
+  'ModelFallback.EachValueFallsBackOnItsOwnAndTheSourceStopsTheOrder' \
+  '    gdefssql_sb_kw(q->sb, i == 0 ? "" : ", ");
+    lang_param(q, i);' \
+  '    gdefssql_sb_kw(q->sb, i == 0 ? "" : ", ");
+    empty_param(q);'
+
+# A blind match on a value that is not the one shown: the branch takes a blind
+# row whichever place the value shown comes from.
+plant hidden-value-blind-matched src/compile.c testConformance \
+  'ModelLanguageBlind.BlindRowsAndSubjectsNameTheirLanguage' \
+  '  gdefssql_sb_kw(q->sb, " WHERE ");
+  arm(q, f, &it, x, k);
+  gdefssql_sb_kw(q->sb, " AND ");
+  col_is(q, a, "fld");' \
+  '  (void)k;
+  gdefssql_sb_kw(q->sb, " WHERE ");
+  col_is(q, a, "fld");'
 
 plant_control testConformance 'ModelQuery.*'
 
-# An EXISTS that names its own language read in the query's: a relation kept
-# in one language, tested from a list in another, finds no row (story S6b).
-plant exists-language-ignored src/compile.c testConformance \
-  'ModelQuery.AnExistsReadsTheLanguageItNames' \
-  '  inner.lang = n->exists_language != NULL ? n->exists_language : here->lang;' \
-  '  inner.lang = here->lang;'
+# An operand flagged to read the source read in the query's order instead: a
+# relation kept in one language, or a grant beside a list in another.
+plant source-flag-ignored src/compile.c testConformance \
+  'ModelQuery.AnOperandFlaggedSourceReadsTheSourceWhateverTheOrder' \
+  '        (o->flags & GDEFSTOR_QUERY_SOURCE) != 0
+            ? 0
+            : q->plan->query->language_count,' \
+  '        q->plan->query->language_count,'
 
 # A field flagged EMPTY_IF_NONE compared as if unflagged: no value is no
 # value, never the empty text.
@@ -400,11 +407,11 @@ plant empty-if-none-dropped src/compile.c testConformance \
 plant first-by-item-id src/compile.c testConformance \
   'ModelQuery.FirstSortsAMultipleByItsFirstItem' \
   '  gdefssql_sb_kw(q->sb, " IS NOT NULL ORDER BY ");
-  gdefssql_sb_col(q->sb, a, "ord");
+  gdefssql_sb_col(q->sb, it.a, "ord");
   gdefssql_sb_kw(q->sb, ", ");
-  gdefssql_sb_col(q->sb, a, "item");' \
+  gdefssql_sb_col(q->sb, it.a, "item");' \
   '  gdefssql_sb_kw(q->sb, " IS NOT NULL ORDER BY ");
-  gdefssql_sb_col(q->sb, a, "item");'
+  gdefssql_sb_col(q->sb, it.a, "item");'
 
 # The newest revision's author read from the entity's creator.
 plant revision-who-is-the-creator src/compile.c testConformance \
