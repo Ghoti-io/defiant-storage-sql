@@ -841,6 +841,10 @@ class Parser {
       e->kids.push_back(Operand());
       Punct(",");
       e->kids.push_back(Operand());
+      while (e->k == Expr::COALESCE && IsPunct(",")) {
+        Next();
+        e->kids.push_back(Operand());
+      }
       Punct(")");
       return e;
     }
@@ -1131,7 +1135,10 @@ inline Val Eval(const Ctx & c, const Expr & e, std::vector<Frame> & fr) {
   }
   case Expr::COALESCE: {
     Val a = Eval(c, *e.kids[0], fr);
-    return a.k != V_NULL ? a : Eval(c, *e.kids[1], fr);
+    for (size_t i = 1; a.k == V_NULL && i < e.kids.size(); i++) {
+      a = Eval(c, *e.kids[i], fr);
+    }
+    return a;
   }
   case Expr::CASE:
     return TruthOf(Eval(c, *e.kids[0], fr)) == 1 ? Eval(c, *e.kids[1], fr)

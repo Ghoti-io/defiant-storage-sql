@@ -67,7 +67,7 @@ static int index_of(uint32_t tno, uint32_t grp, uint32_t col, int role,
   switch (role) {
   case GDEFSSQL_ROLE_INDEX:
     /* What a filter on the field reads: the matching current items in the
-     * query's language, then their entity. An equality seeks (value,
+     * language it names, then their entity. An equality seeks (value,
      * language), so it reads that language's entries and no other's. The
      * value leads, not the language: an index that began with the language
      * would offer the sort's join (`ent = ? AND lang = ?`) a covering search

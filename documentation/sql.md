@@ -303,9 +303,9 @@ becomes, with entity alias `a0` and its newest state `a1`:
 
 | Port | SQL |
 | --- | --- |
-| FIELD op VALUES | `a0.rid IN (SELECT c.ent FROM tN_cG c WHERE c.lang = ? AND (c.vC op ? OR ...))`, or `c.vC IN (?, ...)` for equality against several |
+| FIELD op VALUES | `a0.rid IN (SELECT c.ent FROM tN_cG c WHERE c.lang = ? AND (c.vC op ? OR ...))`, or `c.vC IN (?, ...)` for equality against several; a `UNION ALL` of such selects for a field that falls back (below) |
 | FIELD op META/ENTITY | the same, with the scalar column in place of `?` |
-| FIELD op FIELD | `EXISTS (SELECT NULL FROM tN_cG x JOIN tM_cH y ON y.ent = owner.rid AND y.lang = ? WHERE x.ent = owner.rid AND x.lang = ? AND x.vC op y.vD)` |
+| FIELD op FIELD | `EXISTS (SELECT NULL FROM tN_cG x JOIN tM_cH y ON y.ent = owner.rid WHERE x.ent = owner.rid AND ... AND x.value op y.value)`, each side's rows and value as below |
 | META/ENTITY op VALUES | `(col op ? OR ...)`, guarded by `col IS NOT NULL` for the creator |
 | VALUES op VALUES | decided by the compiler: `(NULL IS NULL)` or `(NULL IS NOT NULL)` |
 | `!=` | `(NOT (... = ...))`: no pair is equal |
@@ -313,7 +313,7 @@ becomes, with entity alias `a0` and its newest state `a1`:
 | and, or, not | `(... AND ...)`, `(... OR ...)`, `(NOT ...)`; an empty and is true, an empty or false |
 | EXISTS T | `EXISTS (SELECT NULL FROM tM_e x JOIN tM_n y ON y.rid = x.rid WHERE ...)`; OUTER operands name `a0` |
 | BLIND (personal FIELD, MAC) | `owner.rid IN (SELECT b.ent FROM tN_b b JOIN tN_cG c ON c.ent = b.ent AND c.item = b.item AND c.vfrom = b.vfrom AND c.lang = b.lang WHERE b.lang = ? AND b.fld = ? AND b.mac = ?)`: the join on `vfrom` keeps an older version's MAC from matching |
-| sort key | a root field through `LEFT JOIN tN_c0 a2 ON a2.ent = a0.rid AND a2.lang = ?` (in the `ON`, so an entity with no tree in the language stays, with no value), or a fact; `DESC`; `NULLS FIRST`/`LAST` where the engine differs |
+| sort key | a root field through `LEFT JOIN tN_c0 a2 ON a2.ent = a0.rid AND a2.lang = ?` and one more left join for each language of the order (in the `ON`, so an entity with no tree in one stays), or a fact; `DESC`; `NULLS FIRST`/`LAST` where the engine differs |
 | tiebreak | `a0.rid` ascending, last, always |
 | page | `LIMIT ? OFFSET ?`; "every match" is `INT64_MAX` |
 | total | `SELECT COUNT(*)` of the same predicate, no order, no page |
@@ -323,24 +323,28 @@ becomes, with entity alias `a0` and its newest state `a1`:
 | sort key `FIRST` | `(SELECT c.v0 FROM tN_cG c WHERE c.ent = a0.rid AND c.lang = ? AND c.v0 IS NOT NULL ORDER BY c.ord, c.item LIMIT ? OFFSET ?)`, bound 1 and 0 |
 | sort key `EMPTY_IF_NONE` | `COALESCE(key, ?)`, bound `''`, so no value ties with the empty text |
 
-A field is read in the query's one language (`GDEFSTOR_Query::language`),
-inside an EXISTS too, and which rows that means follows from the field:
+A field is read in the query's fallback order (`GDEFSTOR_Query::languages`,
+`L1` to `Ln`), each record's source after it, inside an EXISTS too; an operand
+with `GDEFSTOR_QUERY_SOURCE` has no languages. `e` is the entity's `tN_e` row
+and `tk` the translation of an item in `Lk`, joined only where the source has
+not stopped the order: `AND e.srclang NOT IN (L1, .., Lk)`.
 
-- **shared:** the shared rows (`lang = ''`), whatever the language;
-- **per-language:** the language's own rows (`lang = ?`);
-- **translatable:** the language's translation (`lang = ?`), and, for an
-  entity whose source the language is, the shared row (`lang = ''` joined to
-  `tN_e` on `srclang = ?`). A predicate is the `UNION ALL` of the two
-  selects, each able to use the field's index; a value or sort key is
-  `COALESCE(translation.vC, CASE WHEN srclang = ? THEN shared.vC END)` over a
-  left join of the translation to the shared item.
+- **shared:** the shared rows (`lang = ''`), whatever the order;
+- **translatable:** `COALESCE(t1.vC, .., tn.vC, a.vC)` over the shared item
+  `a` with each `tk` left-joined; with no languages, `a.vC`. A predicate is a
+  `UNION ALL` of one select for each language and one for the shared rows,
+  each testing its own column so that each can use the field's index, and
+  each requiring by `NOT EXISTS` that no earlier language of the order has a
+  value for the item.
+- **per-language:** the rows of one language for each item that holds the
+  list (the outermost per-language field's parent): the first `Lk`, not
+  stopped by the source, whose translation of that item marks the list, else
+  `e.srclang`. A predicate has one select per candidate language, each
+  testing that its language marks the list and no earlier one does. A field
+  of a group nested in the list climbs to the list's item first.
 
-The table above writes `lang = ?` for the per-language case. There is no
-fallback to another language. The one exception to the query's language is an
-EXISTS that
-names its own language (`GDEFSTOR_QueryNode::exists_language`, story S6b):
-its type's fields bind that language, and its OUTER operands still the
-query's.
+A blind match takes the same selects, so it finds only the value that is
+shown. Everything is resolved inside the one statement.
 
 Every comparison is TRUE or FALSE, never UNKNOWN, which is what makes SQL's
 `NOT` the port's `not`: an `IN` whose left side is a key and whose subquery
@@ -405,7 +409,8 @@ What S3 (SQLite) and S4 (Postgres) supply, and what they must know:
   S3's rows-scanned assertions should count these.
 - **Indexes.** A field filter is written as `a0.rid IN (SELECT c.ent ...
   WHERE c.lang = ? AND ...)` so that an engine can drive it from
-  `tN_iG_C (vC, lang, ent)`, an equality reading only the query's language;
+  `tN_iG_C (vC, lang, ent)`, an equality reading only the entries of the
+  language it names;
   a sort on a root field uses `tN_c0` by its key `(ent, lang, ...)`; nothing
   relies on a partial index.
 - **Refusing a store it must not serve.** The backends check

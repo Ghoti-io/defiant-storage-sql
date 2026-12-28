@@ -65,7 +65,11 @@ inline std::vector<F> Order() {
       Field("email", T, PER | TR), Field("old", I, TR),
       Field("weight", FL, TR), Field("due", DA),
       Group("lines", MUL | PL, {Field("sku", T, IDX), Field("qty", I),
-          Group("taxes", MUL, {Field("rate", D, 0, 4), Field("kind", T)})})};
+          Group("taxes", MUL, {Field("rate", D, 0, 4), Field("kind", T)})}),
+      /* A list and a group every language shares, with values each language
+       * writes, and a list under the group each language has of its own. */
+      Field("labels", T, MUL | TR),
+      Group("steps", MUL, {Field("name", T, TR), Field("notes", T, MUL | PL)})};
 }
 
 inline std::vector<F> Customer() {
@@ -90,7 +94,9 @@ inline const std::vector<Leaf> & Leaves() {
       {"shop.order", "lines.taxes.rate", D, false},
       {"shop.order", "lines.taxes.kind", T, false},
       {"shop.cust", "name", T, true}, {"shop.cust", "order", R, true},
-      {"shop.cust", "vip", B, true}};
+      {"shop.cust", "vip", B, true}, {"shop.order", "labels", T, false},
+      {"shop.order", "steps.name", T, false},
+      {"shop.order", "steps.notes", T, false}};
   return v;
 }
 
@@ -195,6 +201,18 @@ struct Gen {
         t.Set("kind", Value(T));
       }
     }
+    for (int k = Pick(3); k > 0; k--) {
+      n.Item("labels", Value(T));
+    }
+    for (int k = Pick(3); k > 0; k--) {
+      Node & p = n.Add("steps");
+      if (!Chance(3)) {
+        p.Set("name", Value(T));
+      }
+      for (int j = Pick(3); j > 0; j--) {
+        p.Item("notes", Value(T));
+      }
+    }
     return n;
   }
 
@@ -236,8 +254,9 @@ struct Gen {
        * order, so the population the coverage floors were set on stays. */
       int64_t created = Pick(4);
       Node tree = OrderTree();
+      const char * source = lang_rng() % 4 == 0 ? "fr-CA" : "en";
       rc = Put(store, "shop.order", OrderId(i), tree, 0, true, nullptr,
-          creator, created);
+          creator, created, kTenant, source);
       for (int k = Pick(3); rc == GDEFSTOR_OK && k > 0; k--) {
         uint64_t head = 0;
         GDEFSTOR_Entity * e = nullptr;
@@ -250,7 +269,8 @@ struct Gen {
           gdefstor_entity_info(e, &info);
           head = info.revision;
           gdefstor_entity_free(e);
-          rc = Put(store, "shop.order", pid, OrderTree(), head, false);
+          rc = Put(store, "shop.order", pid, OrderTree(), head, false, nullptr,
+              "", 5, kTenant, source);
         }
       }
       if (rc == GDEFSTOR_OK && !Chance(3)) {
@@ -259,32 +279,60 @@ struct Gen {
         rc = State(store, OrderId(i), published, deleted);
       }
       if (rc == GDEFSTOR_OK) {
-        rc = Translate(store, "shop.order", OrderId(i), true);
+        rc = Translate(store, OrderId(i), true, source);
       }
     }
     for (int i = 1; rc == GDEFSTOR_OK && i <= ncusts; i++) {
-      rc = Put(store, "shop.cust", CustId(i), CustTree(), 0, true);
+      const char * source = lang_rng() % 4 == 0 ? "fr-CA" : "en";
+      rc = Put(store, "shop.cust", CustId(i), CustTree(), 0, true, nullptr, "",
+          5, kTenant, source);
       if (rc == GDEFSTOR_OK && Chance(2)) {
         rc = State(store, CustId(i), 1, 0);
       }
       if (rc == GDEFSTOR_OK) {
-        rc = Translate(store, "shop.cust", CustId(i), false);
+        rc = Translate(store, CustId(i), false, source);
       }
     }
     return rc;
   }
 
-  /* Perhaps a tree in "fr" too, from lang_rng's draws: in a revision of its
-   * own, so the entity's "en" and "fr" values differ and a query in one
-   * language that read the other would answer differently. "de" is never
-   * written: a query in it finds every entity with no tree. */
-  GDEFSTOR_Result Translate(GDEFSTOR_Store * store, const char * type,
-      const std::string & pid, bool order) {
+  /* Perhaps a tree in "fr", and for an "en" source one in "fr-CA" too, from
+   * lang_rng's draws: each in a revision of its own, so the entity's values
+   * differ by language and a query that read the wrong one would answer
+   * differently. "de" is never written. */
+  GDEFSTOR_Result Translate(GDEFSTOR_Store * store, const std::string & pid,
+      bool order, const std::string & source) {
+    GDEFSTOR_Result rc = GDEFSTOR_OK;
+    if (lang_rng() % 2 == 0) {
+      rc = TranslateOne(store, pid, order, source, "fr");
+    }
+    if (rc == GDEFSTOR_OK && source == "en" && lang_rng() % 3 == 0) {
+      rc = TranslateOne(store, pid, order, source, "fr-CA");
+    }
+    return rc;
+  }
+
+  /* The ids of the items the source tree has under root field @p field. */
+  static std::vector<uint64_t> ItemIds(const GDEFSTOR_Tree * t,
+      const char * field) {
+    std::vector<uint64_t> ids;
+    for (size_t i = 1; i < gdefstor_tree_item_count(t); i++) {
+      GDEFSTOR_TreeItem it;
+      std::memset(&it, 0, sizeof it);
+      it.size = sizeof it;
+      if (gdefstor_tree_item(t, i, &it) == GDEFSTOR_OK && it.parent == 0 &&
+          std::string(it.field, it.field_len) == field) {
+        ids.push_back(it.id);
+      }
+    }
+    return ids;
+  }
+
+  GDEFSTOR_Result TranslateOne(GDEFSTOR_Store * store,
+      const std::string & pid, bool order, const std::string & source,
+      const char * lang) {
     GDEFSTOR_Entity * e = nullptr;
     GDEFSTOR_EntityInfo info;
-    if (lang_rng() % 2 != 0) {
-      return GDEFSTOR_OK;
-    }
     GDEFSTOR_Result rc = gdefstor_entity_get(store, kTenant, 2, pid.data(),
         pid.size(), &e);
     if (rc != GDEFSTOR_OK) {
@@ -298,14 +346,85 @@ struct Gen {
       return GDEFSTOR_OK;
     }
     std::swap(rng, lang_rng);
-    Node t = order ? OrderTree() : CustTree();
+    Node n = order ? OrderTree() : CustTree();
     std::swap(rng, lang_rng);
-    /* A translation says nothing of the shared values. */
+    /* A translation says nothing of the shared values, and names a shared
+     * item by the source's id. */
     for (const char * shared : {"total", "placed", "due", "vip"}) {
-      t.vals.erase(shared);
+      n.vals.erase(shared);
     }
-    return Put(store, type, pid, t, info.revision, false, nullptr, "", 5,
-        kTenant, "fr");
+    std::vector<std::pair<std::string, Node>> kids;
+    for (auto & k : n.kids) {
+      if (k.first != "steps") {
+        kids.push_back(k);
+      }
+    }
+    n.kids.swap(kids);
+    std::vector<std::pair<std::string, V>> multi;
+    for (auto & m : n.multi) {
+      if (m.first != "labels") {
+        multi.push_back(m);
+      }
+    }
+    n.multi.swap(multi);
+    GDEFSTOR_Tree * from = nullptr;
+    GDEFSTOR_Tree * t = nullptr;
+    if (order) {
+      rc = gdefstor_entity_tree(store, kTenant, 2, pid.data(), pid.size(),
+          source.data(), source.size(), 0, &from);
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefstor_tree_create(nullptr, &t);
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = Fill(t, 0, n);
+    }
+    for (const char * field : {"labels", "steps"}) {
+      if (from == nullptr) {
+        break;
+      }
+      for (uint64_t id : ItemIds(from, field)) {
+        if (rc != GDEFSTOR_OK || lang_rng() % 2 != 0) {
+          continue;
+        }
+        size_t item = 0;
+        rc = gdefstor_tree_add(t, 0, field, std::strlen(field), id, &item);
+        std::swap(rng, lang_rng);
+        V value = Value(T);
+        int notes = std::strcmp(field, "steps") == 0 ? Pick(3) : 0;
+        GDEFSTOR_Value v = ValueOf(value);
+        if (rc == GDEFSTOR_OK) {
+          rc = std::strcmp(field, "steps") == 0
+                   ? gdefstor_tree_set(t, item, "name", 4, &v)
+                   : gdefstor_tree_set(t, item, "", 0, &v);
+        }
+        for (; rc == GDEFSTOR_OK && notes > 0; notes--) {
+          size_t note = 0;
+          V text = Value(T);
+          GDEFSTOR_Value nv = ValueOf(text);
+          rc = gdefstor_tree_add(t, item, "notes", 5, 0, &note);
+          if (rc == GDEFSTOR_OK) {
+            rc = gdefstor_tree_set(t, note, "", 0, &nv);
+          }
+        }
+        std::swap(rng, lang_rng);
+      }
+    }
+    /* Now and then a list emptied rather than absent. */
+    if (rc == GDEFSTOR_OK && order && lang_rng() % 8 == 0 &&
+        n.multi.size() == 0) {
+      rc = gdefstor_tree_set_list(t, 0, "tags", 4);
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = InWrite(store, [&](GDEFSTOR_Write * w) {
+        GDEFSTOR_RevisionMeta m = Meta();
+        return gdefstor_entity_save(w, pid.data(), pid.size(), info.revision,
+            &m, lang, std::strlen(lang), t, nullptr);
+      });
+    }
+    gdefstor_tree_free(t);
+    gdefstor_tree_free(from);
+    return rc;
   }
 
   /* ---- queries ----------------------------------------------------------- */
@@ -322,6 +441,7 @@ struct Gen {
     int nots = 0;
     int field_field = 0;
     int outer = 0;
+    int source = 0;
     std::vector<V> constants;
   };
 
@@ -407,7 +527,21 @@ struct Gen {
     return n;
   }
 
+  /* A leaf, one field operand in six of them reading the source. */
   const GDEFSTOR_QueryNode * Leaf_(Built & b, const char * type_name,
+      bool in_exists) {
+    const GDEFSTOR_QueryNode * leaf = PlainLeaf(b, type_name, in_exists);
+    GDEFSTOR_QueryNode * n = const_cast<GDEFSTOR_QueryNode *>(leaf);
+    for (GDEFSTOR_QueryOperand * o : {&n->left, &n->right}) {
+      if (o->kind == GDEFSTOR_QUERY_FIELD && lang_rng() % 6 == 0) {
+        o->flags |= GDEFSTOR_QUERY_SOURCE;
+        b.source++;
+      }
+    }
+    return leaf;
+  }
+
+  const GDEFSTOR_QueryNode * PlainLeaf(Built & b, const char * type_name,
       bool in_exists) {
     b.nodes.push_back(std::make_unique<GDEFSTOR_QueryNode>());
     GDEFSTOR_QueryNode * n = b.nodes.back().get();
@@ -538,10 +672,18 @@ struct Gen {
   void Make(Built & b, const char * type_name) {
     std::memset(&b.q, 0, sizeof b.q);
     b.q.size = sizeof b.q;
-    /* One language per query, "en" most often (every entity has it). */
-    static const char * const langs[] = {"en", "en", "fr", "de"};
-    b.q.language = langs[lang_rng() % 4];
-    b.q.language_len = 2;
+    /* A fallback order of none to three languages. */
+    static const GDEFSTOR_QueryLanguage en = {"en", 2};
+    static const GDEFSTOR_QueryLanguage fr = {"fr", 2};
+    static const GDEFSTOR_QueryLanguage ca = {"fr-CA", 5};
+    static const GDEFSTOR_QueryLanguage de = {"de", 2};
+    static const std::vector<std::vector<GDEFSTOR_QueryLanguage>> orders = {
+        {}, {en}, {en}, {fr}, {de}, {ca, fr}, {de, fr}, {ca, fr, en},
+        {de, ca, fr}};
+    const std::vector<GDEFSTOR_QueryLanguage> & order =
+        orders[lang_rng() % orders.size()];
+    b.q.languages = order.empty() ? nullptr : order.data();
+    b.q.language_count = order.size();
     b.q.where = Chance(8) ? nullptr : Pred(b, type_name, 0, false);
     int nsorts = Pick(4);
     for (int k = 0; k < nsorts; k++) {
