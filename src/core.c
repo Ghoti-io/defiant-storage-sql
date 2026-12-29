@@ -56,6 +56,8 @@ const char * gdefssql_result_string(GDEFSSQL_Result result) {
     return "Writer busy";
   case GDEFSSQL_ERR_CONFLICT:
     return "Revision conflict";
+  case GDEFSSQL_ERR_BUDGET:
+    return "Row budget exceeded";
   case GDEFSSQL_RESULT_COUNT:
   default:
     return "Unknown error";
@@ -84,6 +86,8 @@ GDEFSTOR_Result gdefssql_result_to_port(GDEFSSQL_Result result) {
     return GDEFSTOR_ERR_BUSY;
   case GDEFSSQL_ERR_CONFLICT:
     return GDEFSTOR_ERR_CONFLICT;
+  case GDEFSSQL_ERR_BUDGET:
+    return GDEFSTOR_ERR_BUDGET;
   case GDEFSSQL_ERR_INTERNAL:
   case GDEFSSQL_RESULT_COUNT:
   default:
@@ -113,6 +117,8 @@ GDEFSSQL_Result gdefssql_result_from_port(GDEFSTOR_Result result) {
     return GDEFSSQL_ERR_BUSY;
   case GDEFSTOR_ERR_CONFLICT:
     return GDEFSSQL_ERR_CONFLICT;
+  case GDEFSTOR_ERR_BUDGET:
+    return GDEFSSQL_ERR_BUDGET;
   case GDEFSTOR_ERR_INTERNAL:
   case GDEFSTOR_RESULT_COUNT:
   default:

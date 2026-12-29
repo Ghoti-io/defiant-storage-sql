@@ -55,6 +55,7 @@ typedef enum GDEFSSQL_Result {
   GDEFSSQL_ERR_INTERNAL,    ///< A library invariant failed.
   GDEFSSQL_ERR_BUSY,        ///< The tenant's writer is busy and this is not a fiber.
   GDEFSSQL_ERR_CONFLICT,    ///< A write named a base revision that is no longer the newest.
+  GDEFSSQL_ERR_BUDGET,      ///< A nested query would return more rows than its budget.
   GDEFSSQL_RESULT_COUNT     ///< Not a result. Closes the string table.
 } GDEFSSQL_Result;
 
