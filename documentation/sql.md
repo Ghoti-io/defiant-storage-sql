@@ -30,7 +30,7 @@ No identifier is built from caller text. Every identifier is one of:
 | `tN_jG_C` | index on `tN_gG (vCs)`, the subject of a personal field |
 | `tN_b` | type N's blind table (AD-14), for a type with a personal field |
 | `tN_bm`, `tN_bs` | indexes on `tN_b (fld, mac)` and `tN_b (subject)` |
-| `vC`, `vCs` | column C of a group, and its subject column |
+| `vC`, `vCs`, `vCf` | column C of a group, its subject column (personal), and its folded copy (current tables, a text that is not personal) |
 | fixed column names | `rid pid creator created rev last_item srclang srev seq pub del actor at cseq who why langs stamp ent lang item vfrom vto parent ord id version last_row last_type last_cseq name tno decl grp col role kind type base body fld subject mac kid norm ns rkey last kept stream fmt lease fails parked` |
 | `aK` | a table alias in one statement |
 | `dsk_schema`, `dsk_counter`, `dsk_key`, `dsk_ledger`, `dsk_sealed`, `dsk_secret`, `dsk_ledger_seq` | the key store's tables and index (section 8), never in a data store |
@@ -94,7 +94,22 @@ and derived, written in the same transaction and rebuilt from the truth by
 | Table | Columns | Key |
 | --- | --- | --- |
 | `tN_n` | `rid`, `pub`, `del`: the newest state | `rid` |
-| `tN_cG` | `ent`, `lang`, `item`, `vfrom`, `parent`, `ord`, `srev`, `vC`...: the open versions | `ent, lang, item` |
+| `tN_cG` | `ent`, `lang`, `item`, `vfrom`, `parent`, `ord`, `srev`, `vC`..., `vCf`...: the open versions | `ent, lang, item` |
+
+Beside each TEXT value column `vC` of a current table that is not personal is
+`vCf`, a TEXT holding the value folded by `gdefstor_text_fold()`: what
+`CONTAINS` and `STARTS_WITH` compare (section 5). It costs each such text a
+second copy in the current tables, one fold at each write, and a column against
+the engine's column limit, which a declaration counts. It is derived, so a
+truth table never has it, a snapshot never carries it, and a personal value is
+never copied. No record in `dss_name` names it: a value column of kind TEXT
+implies it.
+
+**Unicode upgrades.** Unicode's stability policies keep the folding and the
+normal forms of assigned characters unchanged, so a folded copy written under
+an older version of the Unicode data still matches. Only a text that held
+unassigned code points when it was saved can differ, until its type's current
+tables are rebuilt (`rebuild`).
 
 and, for a type with a personal field (retired ones included), the blind
 table, which is truth while its subject exists and is not rebuilt:
@@ -157,7 +172,9 @@ CREATE [UNIQUE] INDEX IF NOT EXISTS i ON t (c, ...)
 Each is recorded in `dss_name` in the same transaction, and a step whose record
 exists is not taken again: declaring the same tree twice runs no DDL, and
 adding a field runs one `ADD COLUMN` on its truth table and one on its current
-table (and, for a personal field, the same for its subject column). Nothing is
+table (and, for a personal field, the same for its subject column; for a text
+that is not personal, one more `ADD COLUMN` on the current table, for the
+folded copy). Nothing is
 dropped, renamed or retyped: a retired field's column stays, an index whose
 field is no longer indexed stays, and a column recorded with another kind than
 the declaration gives is `GDEFSTOR_ERR_CORRUPT`, never a conversion. A
@@ -268,7 +285,7 @@ SELECT COUNT(*) FROM ...
 | `restore_counter` | as `counter_next`'s select, then the update or insert of `last` at the given value; `kept` is left as it is |
 | `restore_outbox` | as `outbox_insert`, with the row's `lease`, `fails` and `parked` as given |
 | `query` | the compiled total and page, in one read transaction |
-| `rebuild` | `dss_entity` and every `tN_n` and `tN_cG` emptied and refilled from the truth; `tN_b` and the tables of story S6a are not touched |
+| `rebuild` | `dss_entity` and every `tN_n` and `tN_cG` emptied and refilled from the truth, each `tN_cG` by reading every entity's open versions and inserting them with their texts folded; `tN_b` and the tables of story S6a are not touched |
 | `dump` | every table read in key order |
 
 A read without the write's transaction opens a read connection and runs
@@ -310,6 +327,8 @@ becomes, with entity alias `a0` and its newest state `a1`:
 | VALUES op VALUES | decided by the compiler: `(NULL IS NULL)` or `(NULL IS NOT NULL)` |
 | `!=` | `(NOT (... = ...))`: no pair is equal |
 | `in` | `=` against the list; an empty list is false |
+| `CONTAINS`, `STARTS_WITH` | wherever `op` stands above, `instr(l, r) > 0` or `instr(l, r) = 1` (or `GDEFSSQL_Dialect::text_position`), a field read from its folded column `vCf` and by the same translation rule as its value, a constant folded before it is bound; two constants are folded and decided by the compiler |
+| `CONTAINS`, `STARTS_WITH` with an `EMPTY_IF_NONE` field | the plain form, `OR` the haystack has no value while the needle holds the empty text, `OR` the needle has no value and there is a haystack |
 | and, or, not | `(... AND ...)`, `(... OR ...)`, `(NOT ...)`; an empty and is true, an empty or false |
 | EXISTS T | `EXISTS (SELECT NULL FROM tM_e x JOIN tM_n y ON y.rid = x.rid WHERE ...)`; OUTER operands name `a0` |
 | BLIND (personal FIELD, MAC) | `owner.rid IN (SELECT b.ent FROM tN_b b JOIN tN_cG c ON c.ent = b.ent AND c.item = b.item AND c.vfrom = b.vfrom AND c.lang = b.lang WHERE b.lang = ? AND b.fld = ? AND b.mac = ?)`: the join on `vfrom` keeps an older version's MAC from matching |
@@ -386,13 +405,14 @@ What S3 (SQLite) and S4 (Postgres) supply, and what they must know:
   `RETURNING` from 3.35, `BEGIN IMMEDIATE` for writes. Postgres: `"` quotes,
   `$` numbered, `BIGINT`/`DOUBLE PRECISION`/`TEXT`/`BYTEA` (and `SMALLINT` or
   `BIGINT` for BOOLEAN, which is bound as an int64), `COLLATE "C"`,
+  `text_position` `strpos` (SQLite's NULL means `instr`),
   `nulls_low` 0, ON CONFLICT, `RETURNING`, a serializable `begin_write` and a
   repeatable-read read-only `begin_read`; and the S4 members: `index_build`
   `CONCURRENTLY `, `index_valid` (a catalog query on `pg_index.indisvalid`),
   `index_drop`, `qualifier_create` `CREATE SCHEMA IF NOT EXISTS `, and
   `store_exists` (a catalog query: whether the schema exists, has the
   version table, and how many tables it holds).
-  SQLite leaves all five NULL.
+  SQLite leaves all five NULL, and `text_position` too.
 - **The executor.** One connection per call is what the library asks for;
   pooling, statement caching by text (texts repeat exactly per tenant and
   shape) and discarding a connection closed with `discard` are the

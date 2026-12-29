@@ -52,6 +52,7 @@
 #define gdefssql_sb_table GHOTIIO_DEFSSQL(gdefssql_sb_table)
 #define gdefssql_sb_col GHOTIIO_DEFSSQL(gdefssql_sb_col)
 #define gdefssql_sb_param GHOTIIO_DEFSSQL(gdefssql_sb_param)
+#define gdefssql_sb_folded GHOTIIO_DEFSSQL(gdefssql_sb_folded)
 #define gdefssql_sb_int GHOTIIO_DEFSSQL(gdefssql_sb_int)
 #define gdefssql_sb_text GHOTIIO_DEFSSQL(gdefssql_sb_text)
 #define gdefssql_sb_type GHOTIIO_DEFSSQL(gdefssql_sb_type)
@@ -115,9 +116,23 @@ int gdefssql_name_ok(const char * name, size_t cap);
 void gdefssql_name_table(char out[GDEFSSQL_NAME_CAP], uint32_t tno, int role,
     uint32_t group);
 
-/* Column @p col of a group table; with @p subject, its subject column. */
+/* What a column named for a field's column holds: the value, a personal
+ * value's subject, or (current tables only) a text value folded for the text
+ * predicates. A field has one of the last two at most. */
+enum {
+  GDEFSSQL_COLUMN_VALUE = 0, /* vC */
+  GDEFSSQL_COLUMN_SUBJECT,   /* vCs */
+  GDEFSSQL_COLUMN_FOLDED     /* vCf */
+};
+
+/* Whether a column of logical type @p type has a folded copy. */
+static inline int gdefssql_has_folded(int type, int personal) {
+  return type == GDEFSTOR_FIELD_TEXT && !personal;
+}
+
+/* Column @p col of a group table, or one that goes with it (@p which). */
 void gdefssql_name_column(char out[GDEFSSQL_NAME_CAP], uint32_t col,
-    int subject);
+    int which);
 
 /* An index of @p role (INDEX, SUBJECT_INDEX) on column @p col of a group;
  * for BLIND_INDEX and BLIND_SUBJECT, the blind table's (group and column 0). */
@@ -140,6 +155,9 @@ typedef struct GDEFSSQL_Sb {
   size_t nbinds;
   size_t capbinds;
   GDEFSTOR_Result rc;       /* the first error; every call after it is a no-op */
+  uint8_t ** owned;         /* folded texts the parameters borrow */
+  size_t nowned;
+  size_t capowned;
 } GDEFSSQL_Sb;
 
 void gdefssql_sb_init(GDEFSSQL_Sb * b, const GDEFSTOR_Allocator * alloc,
@@ -159,6 +177,9 @@ void gdefssql_sb_col(GDEFSSQL_Sb * b, const char * alias, const char * col);
 /* A placeholder, and @p v as its parameter. */
 void gdefssql_sb_param(GDEFSSQL_Sb * b, const GDEFSSQL_Datum * v);
 void gdefssql_sb_int(GDEFSSQL_Sb * b, int64_t v);
+/* A TEXT parameter holding the fold of @p bytes (gdefstor_text_fold()), which
+ * the builder owns. */
+void gdefssql_sb_folded(GDEFSSQL_Sb * b, const void * bytes, size_t len);
 /* A TEXT parameter (@p bytes borrowed). */
 void gdefssql_sb_text(GDEFSSQL_Sb * b, const void * bytes, size_t len);
 /* The dialect's type for a column of @p coltype, with the collation for text. */

@@ -528,7 +528,8 @@ static void own_rows(Sb * sb, const char * lang, size_t lang_len) {
  * '' rows and those of language @p lang, or (@p lang_len 0) every row. */
 static GDEFSTOR_Result visit_items(Cx * c, uint32_t tno,
     const GDEFSSQL_CatGroup * g, int truth, uint64_t rid, uint64_t as_of,
-    const char * lang, size_t lang_len, const GDEFSTOR_ModelVisitor * visitor) {
+    const char * lang, size_t lang_len, int open_only,
+    const GDEFSTOR_ModelVisitor * visitor) {
   char t[GDEFSSQL_NAME_CAP];
   char col[GDEFSSQL_NAME_CAP];
   Sb sb;
@@ -600,6 +601,11 @@ static GDEFSTOR_Result visit_items(Cx * c, uint32_t tno,
       gdefssql_sb_kw(&sb, " > ");
       gdefssql_sb_param(&sb, &a);
       gdefssql_sb_kw(&sb, ")");
+    }
+    if (open_only) {
+      gdefssql_sb_kw(&sb, " AND ");
+      gdefssql_sb_col(&sb, "a0", "vto");
+      gdefssql_sb_kw(&sb, " IS NULL");
     }
   }
   gdefssql_sb_kw(&sb, " ORDER BY ");
@@ -731,7 +737,7 @@ static GDEFSTOR_Result visit_all_items(Cx * c, uint32_t tno, int truth,
   GDEFSTOR_Result rc = gdefssql_cat_load(c, tno, &cat);
   for (i = 0; rc == GDEFSTOR_OK && i < cat.ngroups; i++) {
     rc = visit_items(c, tno, &cat.groups[i], truth, rid, as_of, lang,
-        lang_len, visitor);
+        lang_len, 0, visitor);
   }
   gdefssql_cat_free(&cat);
   return rc;
@@ -1728,16 +1734,20 @@ static GDEFSTOR_Result close_version(Cx * c, uint32_t tno,
   return rc;
 }
 
-/* Insert a new version into the group's truth and current tables. */
+/* Insert a new version into the group's current table, and with @p truth
+ * into its truth table. The current table holds, besides, a folded copy of
+ * each text (gdefstor_text_fold()). */
 static GDEFSTOR_Result insert_version(Cx * c, uint32_t tno,
     const GDEFSSQL_Cat * cat, const GDEFSTOR_ModelItem * it, uint64_t row,
-    uint64_t rev) {
+    uint64_t rev, int truth) {
   const GDEFSSQL_CatGroup * g = gdefssql_cat_group(cat, it->group);
   /* Fixed columns, then up to two per value: the names live in @p names. */
   Kv * kv;
   char (*names)[GDEFSSQL_NAME_CAP];
   size_t n = 0;
+  size_t n_truth;
   size_t k;
+  uint8_t ** folds = NULL;
   int pass;
   GDEFSTOR_Result rc = GDEFSTOR_OK;
   if (g == NULL || !fits(it->item) || !fits(it->parent) || it->item == 0 ||
@@ -1750,9 +1760,12 @@ static GDEFSTOR_Result insert_version(Cx * c, uint32_t tno,
   kv = (Kv *)gdefssql_mem0(c->b->alloc, (7 + 2 * it->value_count) * sizeof *kv);
   names = (char (*)[GDEFSSQL_NAME_CAP])gdefssql_mem0(c->b->alloc,
       (2 * it->value_count + 1) * sizeof *names);
-  if (kv == NULL || names == NULL) {
+  folds = (uint8_t **)gdefssql_mem0(c->b->alloc,
+      (it->value_count + 1) * sizeof *folds);
+  if (kv == NULL || names == NULL || folds == NULL) {
     gcu_allocator_free(c->b->alloc, kv);
     gcu_allocator_free(c->b->alloc, names);
+    gcu_allocator_free(c->b->alloc, folds);
     return GDEFSTOR_ERR_OOM;
   }
   kv[n].col = "ent";
@@ -1801,12 +1814,40 @@ static GDEFSTOR_Result insert_version(Cx * c, uint32_t tno,
       gdefssql_value_datum(v, &kv[n++].v);
     }
   }
-  for (pass = 0; rc == GDEFSTOR_OK && pass < 2; pass++) {
+  /* The folded copies follow every column the truth table has. */
+  n_truth = n;
+  for (k = 0; rc == GDEFSTOR_OK && k < it->value_count; k++) {
+    const GDEFSTOR_Value * v = &it->values[k];
+    size_t len = 0;
+    size_t q;
+    int folded = 0;
+    for (q = 0; q < g->ncols; q++) {
+      if (g->cols[q].col == k) {
+        folded = gdefssql_has_folded(g->cols[q].type, g->cols[q].personal);
+      }
+    }
+    if (v->type == 0 || !folded) {
+      continue;
+    }
+    rc = gdefstor_text_fold(c->b->alloc, v->bytes, v->len, &folds[k], &len);
+    if (rc == GDEFSTOR_OK) {
+      /* The subject's slot of the names: a folded column has no subject. */
+      gdefssql_name_column(names[2 * k + 1], (uint32_t)k,
+          GDEFSSQL_COLUMN_FOLDED);
+      kv[n].col = names[2 * k + 1];
+      kv[n++].v = dbytes(GDEFSSQL_DATUM_TEXT, folds[k], len);
+    }
+  }
+  for (pass = truth ? 0 : 1; rc == GDEFSTOR_OK && pass < 2; pass++) {
     char t[GDEFSSQL_NAME_CAP];
     gdefssql_name_table(t, tno,
         pass == 0 ? GDEFSSQL_ROLE_GROUP : GDEFSSQL_ROLE_CURRENT, it->group);
-    rc = insert(c, t, kv, n);
+    rc = insert(c, t, kv, pass == 0 ? n_truth : n);
   }
+  for (k = 0; k < it->value_count; k++) {
+    gcu_allocator_free(c->b->alloc, folds[k]);
+  }
+  gcu_allocator_free(c->b->alloc, folds);
   gcu_allocator_free(c->b->alloc, kv);
   gcu_allocator_free(c->b->alloc, names);
   return rc;
@@ -1877,7 +1918,7 @@ static GDEFSTOR_Result apply_revision(void * ctx, void * txn,
   }
   for (i = 0; rc == GDEFSTOR_OK && i < a->insert_count; i++) {
     rc = insert_version(&x->cx, tno, &cat, &a->inserts[i], a->row,
-        r->revision);
+        r->revision, 1);
   }
   if (rc == GDEFSTOR_OK) {
     /* The MACs go to the blind table only, in this same transaction. */
@@ -2515,58 +2556,110 @@ static void collect_free(RCollect * r) {
   memset(r, 0, sizeof *r);
 }
 
-/* Rebuild tN_cG from tN_gG's open versions, in one statement. */
-static GDEFSTOR_Result rebuild_group(Cx * c, uint32_t tno,
-    const GDEFSSQL_CatGroup * g) {
-  static const char * const fixed[] = {"ent", "lang", "item", "vfrom",
-      "parent", "ord", "srev"};
-  char t[GDEFSSQL_NAME_CAP];
-  char col[GDEFSSQL_NAME_CAP];
-  Sb sb;
+/* The open versions of one entity's group, copied: an insert may not be made
+ * while the statement that reads them is open (executor.h). */
+typedef struct RItem {
+  GDEFSTOR_ModelItem it; /* its values and language point into `bytes` */
+  GDEFSTOR_Value * values;
+  uint8_t * bytes;
+} RItem;
+
+typedef struct RItems {
+  const GDEFSTOR_Allocator * alloc;
+  RItem * v;
+  size_t n;
+  size_t cap;
+} RItems;
+
+static void items_free(RItems * r) {
   size_t i;
-  int pass;
+  for (i = 0; i < r->n; i++) {
+    gcu_allocator_free(r->alloc, r->v[i].values);
+    gcu_allocator_free(r->alloc, r->v[i].bytes);
+  }
+  gcu_allocator_free(r->alloc, r->v);
+  memset(r, 0, sizeof *r);
+}
+
+/* Copy @p n bytes of @p p to @p at, and point @p p at the copy. */
+static uint8_t * keep(uint8_t * at, const uint8_t ** p, size_t n) {
+  if (n > 0) {
+    memcpy(at, *p, n);
+  }
+  *p = at;
+  return at + n;
+}
+
+static GDEFSTOR_Result r_item(void * ctx, uint64_t row,
+    const GDEFSTOR_ModelItem * it) {
+  RItems * r = (RItems *)ctx;
+  RItem * out;
+  size_t need = it->language_len;
+  size_t k;
+  uint8_t * at;
+  const uint8_t * lang = (const uint8_t *)it->language;
+  (void)row;
+  if (r->n == r->cap) {
+    size_t grown = r->cap == 0 ? 8 : r->cap * 2;
+    RItem * next = (RItem *)gcu_allocator_realloc(r->alloc, r->v,
+        grown * sizeof *next);
+    if (next == NULL) {
+      return GDEFSTOR_ERR_OOM;
+    }
+    r->v = next;
+    r->cap = grown;
+  }
+  for (k = 0; k < it->value_count; k++) {
+    need += it->values[k].len + it->values[k].subject_len;
+  }
+  out = &r->v[r->n];
+  out->it = *it;
+  out->values = (GDEFSTOR_Value *)gdefssql_mem0(r->alloc,
+      (it->value_count + 1) * sizeof *out->values);
+  out->bytes = (uint8_t *)gdefssql_mem0(r->alloc, need + 1);
+  if (out->values == NULL || out->bytes == NULL) {
+    gcu_allocator_free(r->alloc, out->values);
+    gcu_allocator_free(r->alloc, out->bytes);
+    return GDEFSTOR_ERR_OOM;
+  }
+  at = keep(out->bytes, &lang, it->language_len);
+  out->it.language = (const char *)lang;
+  for (k = 0; k < it->value_count; k++) {
+    out->values[k] = it->values[k];
+    at = keep(at, &out->values[k].bytes, out->values[k].len);
+    at = keep(at, &out->values[k].subject, out->values[k].subject_len);
+  }
+  out->it.values = out->values;
+  r->n += 1;
+  return GDEFSTOR_OK;
+}
+
+/* Rebuild tN_cG from tN_gG's open versions, an entity at a time: the rows are
+ * read here and written back with their texts folded, which SQL cannot do. */
+static GDEFSTOR_Result rebuild_group(Cx * c, uint32_t tno,
+    const GDEFSSQL_Cat * cat, const GDEFSSQL_CatGroup * g,
+    const RCollect * ents) {
+  char t[GDEFSSQL_NAME_CAP];
+  size_t i;
+  size_t k;
   GDEFSTOR_Result rc;
   gdefssql_name_table(t, tno, GDEFSSQL_ROLE_CURRENT, g->grp);
   rc = delete_all(c, t);
-  if (rc != GDEFSTOR_OK) {
-    return rc;
+  for (i = 0; rc == GDEFSTOR_OK && i < ents->n; i++) {
+    RItems items;
+    GDEFSTOR_ModelVisitor v;
+    memset(&items, 0, sizeof items);
+    items.alloc = c->b->alloc;
+    memset(&v, 0, sizeof v);
+    v.ctx = &items;
+    v.item = r_item;
+    rc = visit_items(c, tno, g, 1, ents->v[i].rid, 0, "", 0, 1, &v);
+    for (k = 0; rc == GDEFSTOR_OK && k < items.n; k++) {
+      rc = insert_version(c, tno, cat, &items.v[k].it, ents->v[i].rid,
+          items.v[k].it.valid_from, 0);
+    }
+    items_free(&items);
   }
-  sb_open(&sb, c);
-  gdefssql_sb_kw(&sb, "INSERT INTO ");
-  gdefssql_sb_table(&sb, t);
-  gdefssql_sb_kw(&sb, " (");
-  for (pass = 0; pass < 2; pass++) {
-    if (pass == 1) {
-      gdefssql_sb_kw(&sb, ") SELECT ");
-    }
-    for (i = 0; i < 7; i++) {
-      gdefssql_sb_kw(&sb, i == 0 ? "" : ", ");
-      if (pass == 0) {
-        gdefssql_sb_ident(&sb, fixed[i]);
-      } else {
-        gdefssql_sb_col(&sb, "a0", fixed[i]);
-      }
-    }
-    for (i = 0; i < g->ncols; i++) {
-      int subject;
-      for (subject = 0; subject <= g->cols[i].personal; subject++) {
-        gdefssql_sb_kw(&sb, ", ");
-        gdefssql_name_column(col, g->cols[i].col, subject);
-        if (pass == 0) {
-          gdefssql_sb_ident(&sb, col);
-        } else {
-          gdefssql_sb_col(&sb, "a0", col);
-        }
-      }
-    }
-  }
-  gdefssql_name_table(t, tno, GDEFSSQL_ROLE_GROUP, g->grp);
-  from(&sb, t);
-  gdefssql_sb_kw(&sb, " WHERE ");
-  gdefssql_sb_col(&sb, "a0", "vto");
-  gdefssql_sb_kw(&sb, " IS NULL");
-  rc = gdefssql_cx_run(c, &sb);
-  gdefssql_sb_free(&sb);
   return rc;
 }
 
@@ -2653,14 +2746,14 @@ static GDEFSTOR_Result rebuild_type(Cx * c, uint32_t tno) {
       rc = insert(c, "dss_entity", kv, 3);
     }
   }
-  collect_free(&col);
   if (rc == GDEFSTOR_OK) {
     rc = gdefssql_cat_load(c, tno, &cat);
     for (i = 0; rc == GDEFSTOR_OK && i < cat.ngroups; i++) {
-      rc = rebuild_group(c, tno, &cat.groups[i]);
+      rc = rebuild_group(c, tno, &cat, &cat.groups[i], &col);
     }
     gdefssql_cat_free(&cat);
   }
+  collect_free(&col);
   return rc;
 }
 

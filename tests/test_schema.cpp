@@ -74,8 +74,8 @@ struct Fixture : ::testing::Test {
 class Schema : public Fixture {};
 
 /* What a declaration becomes, under the SQLite-like dialect. Every table of
- * backend.h, a value column per scalar at its stable column, a subject column
- * beside the personal one, the indexes the query form uses: the tables in the
+ * backend.h, a value column per scalar at its stable column, a folded copy of
+ * a text in the current table, a subject column beside the personal one, the indexes the query form uses: the tables in the
  * step's transaction, the indexes after it commits (AD-15), in the order of
  * their records. */
 TEST_F(Schema, ANestedDeclarationYieldsTheDocumentedTables) {
@@ -90,13 +90,13 @@ TEST_F(Schema, ANestedDeclarationYieldsTheDocumentedTables) {
       "CREATE TABLE IF NOT EXISTS \"t2_r\" (\"rid\" INTEGER NOT NULL, \"rev\" INTEGER NOT NULL, \"cseq\" INTEGER NOT NULL, \"who\" TEXT NOT NULL, \"at\" INTEGER NOT NULL, \"why\" TEXT NOT NULL, \"langs\" TEXT NOT NULL, \"stamp\" TEXT NOT NULL, PRIMARY KEY (\"rid\", \"rev\"))",
       "CREATE TABLE IF NOT EXISTS \"t2_n\" (\"rid\" INTEGER NOT NULL, \"pub\" INTEGER NOT NULL, \"del\" INTEGER NOT NULL, PRIMARY KEY (\"rid\"))",
       "CREATE TABLE IF NOT EXISTS \"t2_g0\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" INTEGER, \"v3\" TEXT, \"v4\" BLOB, \"v4s\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_c0\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" INTEGER, \"v3\" TEXT, \"v4\" BLOB, \"v4s\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_c0\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, \"v0f\" TEXT, \"v1\" INTEGER, \"v2\" INTEGER, \"v3\" TEXT, \"v4\" BLOB, \"v4s\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
       "CREATE TABLE IF NOT EXISTS \"t2_g1\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_c1\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_c1\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, \"v0f\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
       "CREATE TABLE IF NOT EXISTS \"t2_g2\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" REAL, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_c2\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, \"v1\" INTEGER, \"v2\" REAL, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_c2\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" TEXT, \"v0f\" TEXT, \"v1\" INTEGER, \"v2\" REAL, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
       "CREATE TABLE IF NOT EXISTS \"t2_g3\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"vto\" INTEGER, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" INTEGER, \"v1\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\", \"vfrom\"))",
-      "CREATE TABLE IF NOT EXISTS \"t2_c3\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" INTEGER, \"v1\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
+      "CREATE TABLE IF NOT EXISTS \"t2_c3\" (\"ent\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"parent\" INTEGER NOT NULL, \"ord\" REAL NOT NULL, \"srev\" INTEGER NOT NULL, \"v0\" INTEGER, \"v1\" TEXT, \"v1f\" TEXT, PRIMARY KEY (\"ent\", \"lang\", \"item\"))",
       /* email is personal: the blind table, and its two indexes below. */
       "CREATE TABLE IF NOT EXISTS \"t2_b\" (\"ent\" INTEGER NOT NULL, \"item\" INTEGER NOT NULL, \"vfrom\" INTEGER NOT NULL, \"fld\" INTEGER NOT NULL, \"subject\" TEXT NOT NULL, \"mac\" BLOB NOT NULL, \"kid\" INTEGER NOT NULL, \"norm\" INTEGER NOT NULL, \"lang\" TEXT NOT NULL, PRIMARY KEY (\"ent\", \"item\", \"vfrom\", \"lang\", \"fld\"))",
       "CREATE INDEX IF NOT EXISTS \"t2_i0_0\" ON \"t2_c0\" (\"v0\", \"lang\", \"ent\")",
@@ -147,14 +147,16 @@ TEST_F(Schema, AddingAFieldIsOneAddColumnStep) {
   Open(sqlstub::StdDialect());
   std::vector<F> v1 = Order();
   ASSERT_EQ(GDEFSTOR_OK, Declare(rig.store, "shop.order", v1));
-  /* A field of the root group: one column, in the truth and current tables. */
+  /* A text field of the root group: a column in the truth and current tables,
+   * and in the current one the folded copy a search reads. */
   std::vector<F> v2 = v1;
   v2.push_back(Field("note", T));
   size_t from = Mark();
   ASSERT_EQ(GDEFSTOR_OK, Declare(rig.store, "shop.order", v2));
   std::vector<std::string> want = {
       "ALTER TABLE \"t1_g0\" ADD COLUMN \"v5\" TEXT",
-      "ALTER TABLE \"t1_c0\" ADD COLUMN \"v5\" TEXT"};
+      "ALTER TABLE \"t1_c0\" ADD COLUMN \"v5\" TEXT",
+      "ALTER TABLE \"t1_c0\" ADD COLUMN \"v5f\" TEXT"};
   EXPECT_EQ(want, DdlSince(*rig.engine, from));
   /* Indexed, inside the nested group: the column and its index. */
   std::vector<F> v3 = v2;
@@ -163,6 +165,7 @@ TEST_F(Schema, AddingAFieldIsOneAddColumnStep) {
   ASSERT_EQ(GDEFSTOR_OK, Declare(rig.store, "shop.order", v3));
   want = {"ALTER TABLE \"t1_g3\" ADD COLUMN \"v2\" TEXT",
       "ALTER TABLE \"t1_c3\" ADD COLUMN \"v2\" TEXT",
+      "ALTER TABLE \"t1_c3\" ADD COLUMN \"v2f\" TEXT",
       "CREATE INDEX IF NOT EXISTS \"t1_i3_2\" ON \"t1_c3\" (\"v2\", \"lang\", \"ent\")"};
   EXPECT_EQ(want, DdlSince(*rig.engine, from));
   /* Retiring a field and indexing another that was not runs only the index:

@@ -696,8 +696,9 @@ static GDEFSTOR_Result blind_tables(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
   return rc;
 }
 
-/* The value column, then (personal) its subject column, of a definition. */
-static void col_defs(GDEFSSQL_Sb * sb, const Want * w) {
+/* The value column of a definition, then (personal) its subject column, or,
+ * in a current table, a text's folded copy. */
+static void col_defs(GDEFSSQL_Sb * sb, const Want * w, int current) {
   char name[GDEFSSQL_NAME_CAP];
   gdefssql_name_column(name, w->col, 0);
   gdefssql_sb_ident(sb, name);
@@ -705,10 +706,17 @@ static void col_defs(GDEFSSQL_Sb * sb, const Want * w) {
   gdefssql_sb_type(sb, gdefssql_value_coltype(w->type, w->personal));
   if (w->personal) {
     gdefssql_sb_kw(sb, ", ");
-    gdefssql_name_column(name, w->col, 1);
+    gdefssql_name_column(name, w->col, GDEFSSQL_COLUMN_SUBJECT);
     gdefssql_sb_ident(sb, name);
     gdefssql_sb_kw(sb, " ");
     gdefssql_sb_type(sb, GDEFSSQL_COL_REFERENCE);
+  }
+  if (current && gdefssql_has_folded(w->type, w->personal)) {
+    gdefssql_sb_kw(sb, ", ");
+    gdefssql_name_column(name, w->col, GDEFSSQL_COLUMN_FOLDED);
+    gdefssql_sb_ident(sb, name);
+    gdefssql_sb_kw(sb, " ");
+    gdefssql_sb_type(sb, GDEFSSQL_COL_TEXT);
   }
 }
 
@@ -754,7 +762,7 @@ static GDEFSTOR_Result group_tables(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
     for (i = 0; i < p->ncols; i++) {
       if (p->cols[i].grp == g) {
         gdefssql_sb_kw(&sb, ", ");
-        col_defs(&sb, &p->cols[i]);
+        col_defs(&sb, &p->cols[i], pass == 1);
       }
     }
     if (pass == 0) {
@@ -816,6 +824,21 @@ static GDEFSTOR_Result add_column(GDEFSSQL_Cx * c, uint32_t tno,
       gdefssql_sb_free(&sb);
     }
   }
+  /* The folded copy, in the current table only. */
+  if (rc == GDEFSTOR_OK && gdefssql_has_folded(w->type, w->personal)) {
+    GDEFSSQL_Sb sb;
+    gdefssql_name_table(name, tno, GDEFSSQL_ROLE_CURRENT, w->grp);
+    gdefssql_sb_init(&sb, c->b->alloc, &c->b->d, c->qual);
+    gdefssql_sb_kw(&sb, "ALTER TABLE ");
+    gdefssql_sb_table(&sb, name);
+    gdefssql_sb_kw(&sb, " ADD COLUMN ");
+    gdefssql_name_column(name, w->col, GDEFSSQL_COLUMN_FOLDED);
+    gdefssql_sb_ident(&sb, name);
+    gdefssql_sb_kw(&sb, " ");
+    gdefssql_sb_type(&sb, GDEFSSQL_COL_TEXT);
+    rc = gdefssql_cx_exec(c, &sb);
+    gdefssql_sb_free(&sb);
+  }
   if (rc == GDEFSTOR_OK) {
     gdefssql_name_column(name, w->col, 0);
     rc = record(c, tno, w->grp, w->col, GDEFSSQL_ROLE_VALUE, name, kind_of(w));
@@ -862,11 +885,16 @@ GDEFSTOR_Result gdefssql_type_steps(GDEFSSQL_Cx * c, uint32_t tno,
     }
   }
   for (i = 0; rc == GDEFSTOR_OK && i < p.ngroups; i++) {
+    /* The truth table has eight fixed columns; the current table one fewer,
+     * and a folded copy of each text. */
     size_t n = 8;
+    size_t folded = 0;
     size_t k;
     for (k = 0; k < p.ncols; k++) {
       if (p.cols[k].grp == p.groups[i]) {
         n += p.cols[k].personal ? 2 : 1;
+        folded += (size_t)gdefssql_has_folded(p.cols[k].type,
+            p.cols[k].personal);
       }
     }
     for (k = 0; k < cat.nrows; k++) {
@@ -880,9 +908,11 @@ GDEFSTOR_Result gdefssql_type_steps(GDEFSSQL_Cx * c, uint32_t tno,
           named |= p.cols[q].grp == r->grp && p.cols[q].col == r->col;
         }
         n += named ? 0 : 1;
+        folded += !named && r->role == GDEFSSQL_ROLE_VALUE &&
+                  r->kind == GDEFSTOR_FIELD_TEXT;
       }
     }
-    if (n > c->b->d.max_columns) {
+    if (n > c->b->d.max_columns || n - 1 + folded > c->b->d.max_columns) {
       rc = GDEFSTOR_ERR_LIMIT;
     }
   }

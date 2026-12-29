@@ -442,8 +442,59 @@ struct Gen {
     int field_field = 0;
     int outer = 0;
     int source = 0;
+    int text = 0; /* text predicates */
     std::vector<V> constants;
   };
+
+  /* Whether an operand can stand in a text predicate. */
+  static bool Textual(const GDEFSTOR_QueryOperand & o) {
+    if (o.kind == GDEFSTOR_QUERY_VALUES) {
+      return o.value_count == 0 || o.values[0].type == T;
+    }
+    if (o.kind != GDEFSTOR_QUERY_FIELD) {
+      return false;
+    }
+    for (const Leaf & l : Leaves()) {
+      if (l.type == T && std::strcmp(l.path, o.field) == 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /* Make a comparison of texts a text predicate now and then: needles in
+   * either case, parts of the stored texts or nothing, and a field with no
+   * value read as the empty text. */
+  void TextPredicate(Built & b, GDEFSTOR_QueryNode * n) {
+    static const char * const needles[] = {"a", "S", "B", "s1", "X", "vA", "at",
+        ""};
+    if (distinct || !Textual(n->left) || !Textual(n->right) ||
+        lang_rng() % 3 != 0) {
+      return;
+    }
+    n->op = lang_rng() % 2 ? GDEFSTOR_QUERY_CONTAINS
+                           : GDEFSTOR_QUERY_STARTS_WITH;
+    b.text++;
+    for (GDEFSTOR_QueryOperand * o : {&n->left, &n->right}) {
+      if (o->kind == GDEFSTOR_QUERY_FIELD) {
+        if (lang_rng() % 4 == 0) {
+          o->flags |= GDEFSTOR_QUERY_EMPTY_IF_NONE;
+        }
+        continue;
+      }
+      b.values.push_back(std::make_unique<std::vector<GDEFSTOR_Value>>());
+      for (size_t i = 0; i < o->value_count; i++) {
+        const char * s = needles[lang_rng() % 8];
+        GDEFSTOR_Value v;
+        std::memset(&v, 0, sizeof v);
+        v.type = T;
+        v.bytes = reinterpret_cast<const uint8_t *>(s);
+        v.len = std::strlen(s);
+        b.values.back()->push_back(v);
+      }
+      o->values = b.values.back()->data();
+    }
+  }
 
   GDEFSTOR_QueryOperand Op(int kind) {
     GDEFSTOR_QueryOperand o;
@@ -538,6 +589,7 @@ struct Gen {
         b.source++;
       }
     }
+    TextPredicate(b, n);
     return leaf;
   }
 

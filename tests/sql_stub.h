@@ -137,6 +137,7 @@ inline GDEFSSQL_Dialect FakeDialect() {
   d.max_identifier = 63;
   d.max_binds = 65535;
   d.max_columns = 1600;
+  d.text_position = "strpos";
   d.begin_read = "START TRANSACTION READ ONLY";
   d.begin_write = "START TRANSACTION READ WRITE";
   d.commit = "COMMIT WORK";
@@ -291,7 +292,7 @@ inline bool KnownIdent(const std::string & s) {
   if (fixed.count(s) != 0) {
     return true;
   }
-  /* t<n>_[esrn], t<n>p, t<n>_[gc]<n>, t<n>_[ij]<n>_<n>, t<n>_b[ms], v<n>[s],
+  /* t<n>_[esrn], t<n>p, t<n>_[gc]<n>, t<n>_[ij]<n>_<n>, t<n>_b[ms], v<n>[sf],
    * a<n>, r<n> (a translation's join), s<n>.
    * Matched by hand: GCC 16's std::regex trips -Wmaybe-uninitialized under
    * the sanitizers. */
@@ -315,7 +316,8 @@ inline bool KnownIdent(const std::string & s) {
     if (!digits()) {
       return false;
     }
-    return i == s.size() || (s[i] == 's' && i + 1 == s.size());
+    return i == s.size() ||
+           ((s[i] == 's' || s[i] == 'f') && i + 1 == s.size());
   case 't':
     if (!digits() || i == s.size()) {
       return false;
@@ -444,6 +446,15 @@ inline Lexed Lex(const GDEFSSQL_Dialect & d, const std::string & sql) {
       out.toks.push_back(k);
       continue;
     }
+    if (sql.compare(p, 6, "instr(") == 0 || sql.compare(p, 7, "strpos(") == 0) {
+      /* The one function a dialect names, and only as a call. */
+      Tok k;
+      k.t = T_KW;
+      k.s = sql.substr(p, sql.find('(', p) - p);
+      out.toks.push_back(k);
+      p += k.s.size();
+      continue;
+    }
     if (c >= 'A' && c <= 'Z') {
       size_t e = p;
       while (e < sql.size() && sql[e] >= 'A' && sql[e] <= 'Z') {
@@ -492,7 +503,7 @@ struct Select;
 
 struct Expr {
   enum K { COL, PARAM, NUL, COUNT, ADD, CMP, AND, OR, NOT, ISNULL, NOTNULL,
-      INLIST, INSUB, EXISTS, VALUESOF, SUBVAL, COALESCE, NULLIF, CASE };
+      INLIST, INSUB, EXISTS, VALUESOF, SUBVAL, COALESCE, NULLIF, CASE, POSITION };
   K k = NUL;
   std::string alias;
   std::string col;
@@ -834,6 +845,16 @@ class Parser {
       Want("END");
       return e;
     }
+    if (IsKw("instr") || IsKw("strpos")) {
+      e->k = Expr::POSITION;
+      Next();
+      Punct("(");
+      e->kids.push_back(Operand());
+      Punct(",");
+      e->kids.push_back(Operand());
+      Punct(")");
+      return e;
+    }
     if (IsKw("COALESCE") || IsKw("NULLIF")) {
       e->k = IsKw("COALESCE") ? Expr::COALESCE : Expr::NULLIF;
       Next();
@@ -1139,6 +1160,17 @@ inline Val Eval(const Ctx & c, const Expr & e, std::vector<Frame> & fr) {
       a = Eval(c, *e.kids[i], fr);
     }
     return a;
+  }
+  case Expr::POSITION: {
+    /* By bytes, so only "none", "first" and "later" are told apart, which is
+     * all the library asks. An empty needle is first, in a NULL nothing. */
+    Val a = Eval(c, *e.kids[0], fr);
+    Val b = Eval(c, *e.kids[1], fr);
+    if (a.k == V_NULL || b.k == V_NULL) {
+      return Val();
+    }
+    size_t at = a.s.find(b.s);
+    return Val::Int(at == std::string::npos ? 0 : (int64_t)at + 1);
   }
   case Expr::CASE:
     return TruthOf(Eval(c, *e.kids[0], fr)) == 1 ? Eval(c, *e.kids[1], fr)

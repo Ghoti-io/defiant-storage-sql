@@ -100,6 +100,9 @@ typedef struct Src {
   /* VALUES */
   const GDEFSTOR_Value * values;
   size_t nvalues;
+  /* A text predicate's operand: a FIELD reads the folded columns, VALUES are
+   * folded before they are bound. */
+  int folded;
 } Src;
 
 static void refuse(Qc * q, GDEFSTOR_Result rc) {
@@ -412,6 +415,12 @@ static void empty_param(Qc * q) {
 
 /* The column of a FIELD source, under alias @p alias. */
 static void field_col(Qc * q, const char * alias, const Src * f) {
+  if (f->folded) {
+    char folded[GDEFSSQL_NAME_CAP];
+    gdefssql_name_column(folded, f->col, GDEFSSQL_COLUMN_FOLDED);
+    gdefssql_sb_col(q->sb, alias, folded);
+    return;
+  }
   char col[GDEFSSQL_NAME_CAP];
   gdefssql_name_column(col, f->col, 0);
   gdefssql_sb_col(q->sb, alias, col);
@@ -750,9 +759,46 @@ static void side(Qc * q, const Src * s, const char * alias, size_t k) {
     field_col(q, alias, s);
   } else if (s->kind == SRC_SCALAR) {
     scalar(q, s);
+  } else if (s->folded) {
+    gdefssql_sb_folded(q->sb, s->values[k].bytes, s->values[k].len);
   } else {
     value_param(q, &s->values[k]);
   }
+}
+
+static int text_op(int op) {
+  return op == GDEFSTOR_QUERY_CONTAINS || op == GDEFSTOR_QUERY_STARTS_WITH;
+}
+
+/* A text predicate's call, up to its first argument. */
+static void position_open(Qc * q) {
+  gdefssql_sb_kw(q->sb,
+      q->d->text_position != NULL ? q->d->text_position : "instr");
+  gdefssql_sb_kw(q->sb, "(");
+}
+
+/* After the haystack and the needle: the position is 1 for a prefix, and
+ * above 0 wherever the needle is. */
+static void position_close(Qc * q, int op) {
+  gdefssql_sb_kw(q->sb, ")");
+  gdefssql_sb_kw(q->sb, op == GDEFSTOR_QUERY_STARTS_WITH ? " = " : " > ");
+  gdefssql_sb_int(q->sb, op == GDEFSTOR_QUERY_STARTS_WITH ? 1 : 0);
+}
+
+/* `l op r` of one value of each side. */
+static void relate(Qc * q, int op, const Src * l, const Src * r,
+    const char * alias, size_t k) {
+  if (text_op(op)) {
+    position_open(q);
+    side(q, l, alias, k);
+    gdefssql_sb_kw(q->sb, ", ");
+    side(q, r, alias, k);
+    position_close(q, op);
+    return;
+  }
+  side(q, l, alias, k);
+  gdefssql_sb_kw(q->sb, sql_op(op));
+  side(q, r, alias, k);
 }
 
 /* `l op r` for every value of the one VALUES side, joined by OR; `x IN (?,
@@ -775,9 +821,7 @@ static void against_values(Qc * q, int op, const Src * l, const Src * r,
   gdefssql_sb_kw(q->sb, "(");
   for (i = 0; i < vals->nvalues; i++) {
     gdefssql_sb_kw(q->sb, i == 0 ? "" : " OR ");
-    side(q, l, alias, i);
-    gdefssql_sb_kw(q->sb, sql_op(op));
-    side(q, r, alias, i);
+    relate(q, op, l, r, alias, i);
   }
   gdefssql_sb_kw(q->sb, ")");
 }
@@ -800,9 +844,7 @@ static void condition(Qc * q, const Src * f, const Cond * c,
   } else {
     /* A scalar is one value: a NULL one compares UNKNOWN, which selects
      * no item, so the IN is false, as an empty set is. */
-    side(q, c->l, a, 0);
-    gdefssql_sb_kw(q->sb, sql_op(c->op));
-    side(q, c->r, a, 0);
+    relate(q, c->op, c->l, c->r, a, 0);
   }
 }
 
@@ -888,9 +930,17 @@ static void field_field(Qc * q, int op, const Src * l, const Src * r) {
   gdefssql_sb_kw(q->sb, " AND ");
   in_rows(q, r, &b);
   gdefssql_sb_kw(q->sb, " AND ");
-  value_of(q, l, &a);
-  gdefssql_sb_kw(q->sb, sql_op(op));
-  value_of(q, r, &b);
+  if (text_op(op)) {
+    position_open(q);
+    value_of(q, l, &a);
+    gdefssql_sb_kw(q->sb, ", ");
+    value_of(q, r, &b);
+    position_close(q, op);
+  } else {
+    value_of(q, l, &a);
+    gdefssql_sb_kw(q->sb, sql_op(op));
+    value_of(q, r, &b);
+  }
   gdefssql_sb_kw(q->sb, ")");
 }
 
@@ -1021,6 +1071,87 @@ static void compare(Qc * q, int op, const Src * l, const Src * r) {
   compare_plain(q, op, l, r);
 }
 
+/* Whether two constants stand in a text predicate, both folded here. */
+static int constants_hold(Qc * q, int op, const GDEFSTOR_Value * l,
+    const GDEFSTOR_Value * r) {
+  uint8_t * hay = NULL;
+  uint8_t * needle = NULL;
+  size_t hay_len = 0;
+  size_t needle_len = 0;
+  int found = 0;
+  GDEFSTOR_Result rc =
+      gdefstor_text_fold(q->sb->alloc, l->bytes, l->len, &hay, &hay_len);
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefstor_text_fold(q->sb->alloc, r->bytes, r->len, &needle,
+        &needle_len);
+  }
+  if (rc != GDEFSTOR_OK) {
+    refuse(q, rc);
+  } else if (needle_len == 0) {
+    found = 1;
+  } else if (needle_len <= hay_len) {
+    size_t last =
+        op == GDEFSTOR_QUERY_STARTS_WITH ? 0 : hay_len - needle_len;
+    size_t i;
+    for (i = 0; i <= last && !found; i++) {
+      found = memcmp(hay + i, needle, needle_len) == 0;
+    }
+  }
+  gcu_allocator_free(q->sb->alloc, hay);
+  gcu_allocator_free(q->sb->alloc, needle);
+  return found;
+}
+
+/*
+ * A text predicate where a side is a field flagged EMPTY_IF_NONE: to the pairs
+ * of real values it adds those of the empty text such a field reads as. A
+ * haystack with no value holds a needle that is empty; a needle with no value
+ * is held by every haystack there is.
+ */
+static void compare_text(Qc * q, int op, const Src * l, const Src * r) {
+  int l_reads_empty = l->kind == SRC_FIELD && l->empty;
+  int r_reads_empty = r->kind == SRC_FIELD && r->empty;
+  if (!l_reads_empty && !r_reads_empty) {
+    compare_plain(q, op, l, r);
+    return;
+  }
+  gdefssql_sb_kw(q->sb, "(");
+  compare_plain(q, op, l, r);
+  if (l_reads_empty) {
+    if (r->kind == SRC_VALUES) {
+      size_t i;
+      int has = 0;
+      for (i = 0; i < r->nvalues; i++) {
+        has |= is_empty_text(&r->values[i]);
+      }
+      if (has) {
+        gdefssql_sb_kw(q->sb, " OR ");
+        field_none(q, l);
+      }
+    } else {
+      /* A needle field with no value is the second case's. */
+      gdefssql_sb_kw(q->sb, " OR (");
+      field_none(q, l);
+      gdefssql_sb_kw(q->sb, " AND ");
+      field_has_empty(q, r);
+      gdefssql_sb_kw(q->sb, ")");
+    }
+  }
+  if (r_reads_empty) {
+    if (l->kind == SRC_VALUES ? l->nvalues > 0 : l->empty) {
+      gdefssql_sb_kw(q->sb, " OR ");
+      field_none(q, r);
+    } else if (l->kind == SRC_FIELD) {
+      gdefssql_sb_kw(q->sb, " OR (");
+      field_none(q, r);
+      gdefssql_sb_kw(q->sb, " AND NOT ");
+      field_none(q, l);
+      gdefssql_sb_kw(q->sb, ")");
+    }
+  }
+  gdefssql_sb_kw(q->sb, ")");
+}
+
 static void compare_plain(Qc * q, int op, const Src * l, const Src * r) {
   if (l->kind == SRC_VALUES && r->kind == SRC_VALUES) {
     /* Two constant lists: decided here, with the port's order. */
@@ -1029,8 +1160,10 @@ static void compare_plain(Qc * q, int op, const Src * l, const Src * r) {
     int found = 0;
     for (a = 0; a < l->nvalues && !found; a++) {
       for (b = 0; b < r->nvalues && !found; b++) {
-        found = holds(op, gdefssql_value_compare(&l->values[a],
-                              &r->values[b]));
+        found = text_op(op)
+                    ? constants_hold(q, op, &l->values[a], &r->values[b])
+                    : holds(op, gdefssql_value_compare(&l->values[a],
+                                    &r->values[b]));
       }
     }
     truth(q, found);
@@ -1245,7 +1378,9 @@ static void node(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
   case GDEFSTOR_QUERY_LT:
   case GDEFSTOR_QUERY_LE:
   case GDEFSTOR_QUERY_GT:
-  case GDEFSTOR_QUERY_GE: {
+  case GDEFSTOR_QUERY_GE:
+  case GDEFSTOR_QUERY_CONTAINS:
+  case GDEFSTOR_QUERY_STARTS_WITH: {
     Src l;
     Src r;
     int op = n->op;
@@ -1263,6 +1398,19 @@ static void node(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
         (op >= GDEFSTOR_QUERY_LT && op <= GDEFSTOR_QUERY_GE &&
             (!ordered(l.type) || !ordered(r.type)))) {
       refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
+      return;
+    }
+    if (text_op(op)) {
+      /* Text fields and text constants only: no reference read as one. */
+      if (((n->left.flags | n->right.flags) & GDEFSTOR_QUERY_AS_TEXT) != 0 ||
+          (l.type != 0 && l.type != GDEFSTOR_FIELD_TEXT) ||
+          (r.type != 0 && r.type != GDEFSTOR_FIELD_TEXT)) {
+        refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
+        return;
+      }
+      l.folded = 1;
+      r.folded = 1;
+      compare_text(q, op, &l, &r);
       return;
     }
     if (op == GDEFSTOR_QUERY_NE) {

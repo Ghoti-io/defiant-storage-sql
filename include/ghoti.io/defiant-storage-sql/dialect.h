@@ -197,6 +197,16 @@ typedef struct GDEFSSQL_Dialect {
    * executor sets). What a write-ahead log or its archives keep is the
    * operator's to expire either way (keystore.h). */
   const char * key_vacuum;
+
+  /* ---- text predicates ----------------------------------------------------
+   * May be NULL, as above. */
+
+  /** The function `f(haystack, needle)` of two texts that gives the 1-based
+   * position of the needle's first occurrence, 0 when there is none, and 1
+   * for an empty needle, e.g. `strpos` (Postgres). The compiler calls it on
+   * folded texts only (gdefstor_text_fold()), so it must compare code points
+   * and fold nothing itself. NULL: `instr` (SQLite). */
+  const char * text_position;
 } GDEFSSQL_Dialect;
 
 /**
@@ -210,7 +220,8 @@ typedef struct GDEFSSQL_Dialect {
  *   @ref GDEFSSQL_Dialect::index_valid, @ref GDEFSSQL_Dialect::index_drop,
  *   @ref GDEFSSQL_Dialect::qualifier_create or
  *   @ref GDEFSSQL_Dialect::store_exists (NULL is allowed), an
- *   @ref GDEFSSQL_Dialect::index_build with a byte of `[a-z0-9_]`, or
+ *   @ref GDEFSSQL_Dialect::index_build with a byte of `[a-z0-9_]`, an empty
+ *   @ref GDEFSSQL_Dialect::text_position, or
  *   @ref GDEFSSQL_Dialect::index_valid without
  *   @ref GDEFSSQL_Dialect::index_drop. Zero
  *   @ref GDEFSSQL_Dialect::ddl_transactional is ::GDEFSSQL_ERR_UNSUPPORTED.

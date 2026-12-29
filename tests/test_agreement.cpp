@@ -56,6 +56,7 @@ struct Seen {
   int no_tree = 0;        /* asked for "de" first, which no tree is in */
   int chains = 0;         /* asked with two languages or more */
   int source = 0;         /* operands reading the source */
+  int text = 0;           /* text predicates */
 };
 
 void Sweep(const GDEFSSQL_Dialect & d, bool qualified, uint32_t seed,
@@ -101,6 +102,7 @@ void Sweep(const GDEFSSQL_Dialect & d, bool qualified, uint32_t seed,
     seen.no_tree += first == 'd';
     seen.chains += b.q.language_count >= 2;
     seen.source += b.source;
+    seen.text += b.text;
   }
   EXPECT_EQ(0, rig.tee.disagreements) << rig.tee.first_disagreement;
   EXPECT_EQ(0, rig.tee.refusals);
@@ -125,6 +127,7 @@ void Check(const Seen & s) {
   EXPECT_GT(s.no_tree, 100);
   EXPECT_GT(s.chains, 200);
   EXPECT_GT(s.source, 100);
+  EXPECT_GT(s.text, 50);
 }
 
 TEST(Agreement, RandomQueriesMatchTheReferenceScan) {

@@ -266,9 +266,9 @@ plant blind-put-keeps-the-old-row src/backend.c testConformance \
 # The blind table cleared by a rebuild, as if it were derived.
 plant rebuild-clears-blind src/backend.c testConformance \
   'ModelBlind.RebuildLeavesTheBlindTableAlone' \
-  '      rc = rebuild_group(c, tno, &cat.groups[i]);
+  '      rc = rebuild_group(c, tno, &cat, &cat.groups[i], &col);
     }' \
-  '      rc = rebuild_group(c, tno, &cat.groups[i]);
+  '      rc = rebuild_group(c, tno, &cat, &cat.groups[i], &col);
     }
     if (rc == GDEFSTOR_OK && cat_blind(&cat)) {
       gdefssql_name_table(t, tno, GDEFSSQL_ROLE_BLIND, 0);

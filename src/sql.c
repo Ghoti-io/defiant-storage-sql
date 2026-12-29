@@ -82,8 +82,11 @@ void gdefssql_name_table(char out[GDEFSSQL_NAME_CAP], uint32_t tno, int role,
 }
 
 void gdefssql_name_column(char out[GDEFSSQL_NAME_CAP], uint32_t col,
-    int subject) {
-  snprintf(out, GDEFSSQL_NAME_CAP, subject ? "v%lus" : "v%lu",
+    int which) {
+  snprintf(out, GDEFSSQL_NAME_CAP,
+      which == GDEFSSQL_COLUMN_SUBJECT  ? "v%lus"
+      : which == GDEFSSQL_COLUMN_FOLDED ? "v%luf"
+                                        : "v%lu",
       (unsigned long)col);
 }
 
@@ -122,7 +125,20 @@ void gdefssql_sb_init(GDEFSSQL_Sb * b, const GDEFSTOR_Allocator * alloc,
   b->qual = (qual != NULL && qual[0] != '\0') ? qual : NULL;
 }
 
+/* Release the folded texts the parameters borrowed. */
+static void drop_owned(GDEFSSQL_Sb * b) {
+  size_t i;
+  for (i = 0; i < b->nowned; i++) {
+    gcu_allocator_free(b->alloc, b->owned[i]);
+  }
+  b->nowned = 0;
+}
+
 void gdefssql_sb_free(GDEFSSQL_Sb * b) {
+  drop_owned(b);
+  gcu_allocator_free(b->alloc, b->owned);
+  b->owned = NULL;
+  b->capowned = 0;
   gcu_allocator_free(b->alloc, b->text);
   gcu_allocator_free(b->alloc, b->binds);
   b->text = NULL;
@@ -131,6 +147,7 @@ void gdefssql_sb_free(GDEFSSQL_Sb * b) {
 }
 
 void gdefssql_sb_reset(GDEFSSQL_Sb * b) {
+  drop_owned(b);
   b->len = 0;
   b->nbinds = 0;
   if (b->text != NULL) {
@@ -222,6 +239,31 @@ void gdefssql_sb_param(GDEFSSQL_Sb * b, const GDEFSSQL_Datum * v) {
     snprintf(tmp, sizeof tmp, "%lu", (unsigned long)b->nbinds);
     gdefssql_sb_kw(b, tmp);
   }
+}
+
+void gdefssql_sb_folded(GDEFSSQL_Sb * b, const void * bytes, size_t len) {
+  uint8_t * out = NULL;
+  size_t n = 0;
+  if (b->rc != GDEFSTOR_OK) {
+    return;
+  }
+  if (b->nowned == b->capowned) {
+    size_t cap = b->capowned == 0 ? 8 : b->capowned * 2;
+    uint8_t ** next = (uint8_t **)gcu_allocator_realloc(b->alloc, b->owned,
+        cap * sizeof *next);
+    if (next == NULL) {
+      b->rc = GDEFSTOR_ERR_OOM;
+      return;
+    }
+    b->owned = next;
+    b->capowned = cap;
+  }
+  b->rc = gdefstor_text_fold(b->alloc, (const uint8_t *)bytes, len, &out, &n);
+  if (b->rc != GDEFSTOR_OK) {
+    return;
+  }
+  b->owned[b->nowned++] = out;
+  gdefssql_sb_text(b, out, n);
 }
 
 void gdefssql_sb_int(GDEFSSQL_Sb * b, int64_t v) {
@@ -386,6 +428,8 @@ GDEFSSQL_Result gdefssql_dialect_check(const GDEFSSQL_Dialect * d) {
       (d->key_vacuum != NULL &&
           (!filled(d->key_vacuum) || !inert(d->key_vacuum))) ||
       (d->index_build != NULL && !inert(d->index_build)) ||
+      (d->text_position != NULL &&
+          !gdefssql_name_ok(d->text_position, d->max_identifier)) ||
       (d->index_valid != NULL && d->index_drop == NULL)) {
     return GDEFSSQL_ERR_INVALID;
   }
