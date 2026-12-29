@@ -278,132 +278,134 @@ TEST_F(Compile, TheFormHasThisTextInEachDialect) {
   EXPECT_EQ(std::string(
       "SELECT \"a0\".\"rid\", \"a0\".\"pid\" FROM \"t1_e\" \"a0\" JOIN \"t1_n\""
       " \"a1\" ON \"a1\".\"rid\" = \"a0\".\"rid\" LEFT JOIN \"t1_c0\" \"a2\" ON"
-      " \"a2\".\"ent\" = \"a0\".\"rid\" AND \"a2\".\"lang\" = ? WHERE ((\"a0\"."
-      "\"rid\" IN (SELECT \"a3\".\"ent\" FROM \"t1_c0\" \"a3\" JOIN \"t1_e\" \""
-      "a4\" ON \"a4\".\"rid\" = \"a3\".\"ent\" WHERE \"a3\".\"lang\" = ? AND NO"
-      "T \"a4\".\"srclang\" IN (?) AND (\"a3\".\"v0\" = ?) UNION ALL SELECT \"a"
-      "5\".\"ent\" FROM \"t1_c0\" \"a5\" JOIN \"t1_e\" \"a6\" ON \"a6\".\"rid\""
-      " = \"a5\".\"ent\" WHERE \"a5\".\"lang\" = ? AND NOT EXISTS (SELECT NULL "
-      "FROM \"t1_c0\" \"a7\" WHERE \"a7\".\"ent\" = \"a5\".\"ent\" AND \"a7\"."
-      "\"lang\" = ? AND (NOT \"a6\".\"srclang\" IN (?)) AND \"a7\".\"item\" = "
-      "\"a5\".\"item\" AND \"a7\".\"v0\" IS NOT NULL) AND (\"a5\".\"v0\" = ?)))"
-      " AND (\"a0\".\"rid\" IN (SELECT \"a8\".\"ent\" FROM \"t1_c3\" \"a8\" JOI"
-      "N \"t1_e\" \"a9\" ON \"a9\".\"rid\" = \"a8\".\"ent\" JOIN \"t1_c2\" \"a1"
-      "0\" ON \"a10\".\"ent\" = \"a8\".\"ent\" AND \"a10\".\"lang\" = \"a8\".\""
-      "lang\" AND \"a10\".\"item\" = \"a8\".\"parent\" WHERE \"a8\".\"lang\" = "
-      "? AND NOT \"a9\".\"srclang\" IN (?) AND EXISTS (SELECT NULL FROM \"t1_c0"
-      "\" \"a11\" WHERE \"a11\".\"ent\" = \"a8\".\"ent\" AND \"a11\".\"lang\" ="
-      " ? AND \"a11\".\"item\" = \"a10\".\"parent\" AND \"a11\".\"v9\" IS NOT N"
-      "ULL) AND (\"a8\".\"v0\" > ?) UNION ALL SELECT \"a12\".\"ent\" FROM \"t1_"
-      "c3\" \"a12\" JOIN \"t1_e\" \"a13\" ON \"a13\".\"rid\" = \"a12\".\"ent\" "
-      "JOIN \"t1_c2\" \"a14\" ON \"a14\".\"ent\" = \"a12\".\"ent\" AND \"a14\"."
-      "\"lang\" = \"a12\".\"lang\" AND \"a14\".\"item\" = \"a12\".\"parent\" WH"
-      "ERE \"a12\".\"lang\" = \"a13\".\"srclang\" AND NOT EXISTS (SELECT NULL F"
-      "ROM \"t1_c0\" \"a15\" WHERE \"a15\".\"ent\" = \"a12\".\"ent\" AND \"a15"
-      "\".\"lang\" = ? AND (NOT \"a13\".\"srclang\" IN (?)) AND \"a15\".\"item"
-      "\" = \"a14\".\"parent\" AND \"a15\".\"v9\" IS NOT NULL) AND (\"a12\".\"v"
-      "0\" > ?))) AND (\"a0\".\"rid\" IN (SELECT \"a16\".\"ent\" FROM \"t1_c1\""
-      " \"a16\" JOIN \"t1_e\" \"a17\" ON \"a17\".\"rid\" = \"a16\".\"ent\" WHER"
-      "E \"a16\".\"lang\" = ? AND NOT \"a17\".\"srclang\" IN (?) AND EXISTS (SE"
-      "LECT NULL FROM \"t1_c0\" \"a18\" WHERE \"a18\".\"ent\" = \"a16\".\"ent\""
-      " AND \"a18\".\"lang\" = ? AND \"a18\".\"item\" = \"a16\".\"parent\" AND "
-      "\"a18\".\"v3\" IS NOT NULL) AND \"a16\".\"v0\" IN (?, ?) UNION ALL SELEC"
-      "T \"a19\".\"ent\" FROM \"t1_c1\" \"a19\" JOIN \"t1_e\" \"a20\" ON \"a20"
-      "\".\"rid\" = \"a19\".\"ent\" WHERE \"a19\".\"lang\" = \"a20\".\"srclang"
-      "\" AND NOT EXISTS (SELECT NULL FROM \"t1_c0\" \"a21\" WHERE \"a21\".\"en"
-      "t\" = \"a19\".\"ent\" AND \"a21\".\"lang\" = ? AND (NOT \"a20\".\"srclan"
-      "g\" IN (?)) AND \"a21\".\"item\" = \"a19\".\"parent\" AND \"a21\".\"v3\""
-      " IS NOT NULL) AND \"a19\".\"v0\" IN (?, ?))) AND (NOT (\"a0\".\"rid\" IN"
-      " (SELECT \"a22\".\"ent\" FROM \"t1_c0\" \"a22\" WHERE \"a22\".\"lang\" ="
-      " ? AND \"a22\".\"v2\" < \"a0\".\"created\"))) AND (NOT ((\"a0\".\"pid\" "
-      "= ?))) AND (\"a0\".\"creator\" IS NOT NULL AND (\"a0\".\"creator\" = ?))"
-      " AND (NULL IS NOT NULL) AND EXISTS (SELECT NULL FROM \"t2_e\" \"a23\" JO"
-      "IN \"t2_n\" \"a24\" ON \"a24\".\"rid\" = \"a23\".\"rid\" WHERE ((\"a23\""
-      ".\"rid\" IN (SELECT \"a25\".\"ent\" FROM \"t2_c0\" \"a25\" JOIN \"t2_e\""
-      " \"a26\" ON \"a26\".\"rid\" = \"a25\".\"ent\" WHERE \"a25\".\"lang\" = ?"
-      " AND NOT \"a26\".\"srclang\" IN (?) AND \"a25\".\"v1\" = \"a0\".\"pid\" "
-      "UNION ALL SELECT \"a27\".\"ent\" FROM \"t2_c0\" \"a27\" JOIN \"t2_e\" \""
-      "a28\" ON \"a28\".\"rid\" = \"a27\".\"ent\" WHERE \"a27\".\"lang\" = ? AN"
-      "D NOT EXISTS (SELECT NULL FROM \"t2_c0\" \"a29\" WHERE \"a29\".\"ent\" ="
-      " \"a27\".\"ent\" AND \"a29\".\"lang\" = ? AND (NOT \"a28\".\"srclang\" I"
-      "N (?)) AND \"a29\".\"item\" = \"a27\".\"item\" AND \"a29\".\"v1\" IS NOT"
-      " NULL) AND \"a27\".\"v1\" = \"a0\".\"pid\")) AND EXISTS (SELECT NULL FRO"
-      "M \"t2_c0\" \"a30\" LEFT JOIN \"t2_c0\" \"a32\" ON \"a32\".\"ent\" = \"a"
-      "30\".\"ent\" AND \"a32\".\"lang\" = ? AND \"a32\".\"item\" = \"a30\".\"i"
-      "tem\" AND NOT \"a23\".\"srclang\" IN (?) JOIN \"t1_c2\" \"a31\" ON \"a31"
-      "\".\"ent\" = \"a0\".\"rid\" WHERE \"a30\".\"ent\" = \"a23\".\"rid\" AND "
-      "\"a30\".\"lang\" = ? AND ((\"a31\".\"lang\" = ? AND NOT \"a0\".\"srclang"
-      "\" IN (?) AND EXISTS (SELECT NULL FROM \"t1_c0\" \"a33\" WHERE \"a33\"."
-      "\"ent\" = \"a31\".\"ent\" AND \"a33\".\"lang\" = ? AND \"a33\".\"item\" "
-      "= \"a31\".\"parent\" AND \"a33\".\"v9\" IS NOT NULL)) OR (\"a31\".\"lang"
-      "\" = \"a0\".\"srclang\" AND NOT EXISTS (SELECT NULL FROM \"t1_c0\" \"a34"
-      "\" WHERE \"a34\".\"ent\" = \"a31\".\"ent\" AND \"a34\".\"lang\" = ? AND "
-      "(NOT \"a0\".\"srclang\" IN (?)) AND \"a34\".\"item\" = \"a31\".\"parent"
-      "\" AND \"a34\".\"v9\" IS NOT NULL))) AND COALESCE(\"a32\".\"v0\", \"a30"
-      "\".\"v0\") = \"a31\".\"v0\")))) ORDER BY \"a2\".\"v1\" DESC, \"a0\".\"cr"
-      "eator\", \"a0\".\"rid\" LIMIT ? OFFSET ?"), c.text[1]);
+      " \"a2\".\"ent\" = \"a0\".\"rid\" AND \"a2\".\"lang\" = ? WHERE ((((\"a0"
+      "\".\"rid\" IN (SELECT \"a3\".\"ent\" FROM \"t1_c0\" \"a3\" JOIN \"t1_e\""
+      " \"a4\" ON \"a4\".\"rid\" = \"a3\".\"ent\" WHERE \"a3\".\"lang\" = ? AND"
+      " NOT \"a4\".\"srclang\" IN (?) AND (\"a3\".\"v0\" = ?) UNION ALL SELECT "
+      "\"a5\".\"ent\" FROM \"t1_c0\" \"a5\" JOIN \"t1_e\" \"a6\" ON \"a6\".\"ri"
+      "d\" = \"a5\".\"ent\" WHERE \"a5\".\"lang\" = ? AND NOT EXISTS (SELECT NU"
+      "LL FROM \"t1_c0\" \"a7\" WHERE \"a7\".\"ent\" = \"a5\".\"ent\" AND \"a7"
+      "\".\"lang\" = ? AND (NOT \"a6\".\"srclang\" IN (?)) AND \"a7\".\"item\" "
+      "= \"a5\".\"item\" AND \"a7\".\"v0\" IS NOT NULL) AND (\"a5\".\"v0\" = ?)"
+      ")) AND (\"a0\".\"rid\" IN (SELECT \"a8\".\"ent\" FROM \"t1_c3\" \"a8\" J"
+      "OIN \"t1_e\" \"a9\" ON \"a9\".\"rid\" = \"a8\".\"ent\" JOIN \"t1_c2\" \""
+      "a10\" ON \"a10\".\"ent\" = \"a8\".\"ent\" AND \"a10\".\"lang\" = \"a8\"."
+      "\"lang\" AND \"a10\".\"item\" = \"a8\".\"parent\" WHERE \"a8\".\"lang\" "
+      "= ? AND NOT \"a9\".\"srclang\" IN (?) AND EXISTS (SELECT NULL FROM \"t1_"
+      "c0\" \"a11\" WHERE \"a11\".\"ent\" = \"a8\".\"ent\" AND \"a11\".\"lang\""
+      " = ? AND \"a11\".\"item\" = \"a10\".\"parent\" AND \"a11\".\"v9\" IS NOT"
+      " NULL) AND (\"a8\".\"v0\" > ?) UNION ALL SELECT \"a12\".\"ent\" FROM \"t"
+      "1_c3\" \"a12\" JOIN \"t1_e\" \"a13\" ON \"a13\".\"rid\" = \"a12\".\"ent"
+      "\" JOIN \"t1_c2\" \"a14\" ON \"a14\".\"ent\" = \"a12\".\"ent\" AND \"a14"
+      "\".\"lang\" = \"a12\".\"lang\" AND \"a14\".\"item\" = \"a12\".\"parent\""
+      " WHERE \"a12\".\"lang\" = \"a13\".\"srclang\" AND NOT EXISTS (SELECT NUL"
+      "L FROM \"t1_c0\" \"a15\" WHERE \"a15\".\"ent\" = \"a12\".\"ent\" AND \"a"
+      "15\".\"lang\" = ? AND (NOT \"a13\".\"srclang\" IN (?)) AND \"a15\".\"ite"
+      "m\" = \"a14\".\"parent\" AND \"a15\".\"v9\" IS NOT NULL) AND (\"a12\".\""
+      "v0\" > ?)))) AND ((\"a0\".\"rid\" IN (SELECT \"a16\".\"ent\" FROM \"t1_c"
+      "1\" \"a16\" JOIN \"t1_e\" \"a17\" ON \"a17\".\"rid\" = \"a16\".\"ent\" W"
+      "HERE \"a16\".\"lang\" = ? AND NOT \"a17\".\"srclang\" IN (?) AND EXISTS "
+      "(SELECT NULL FROM \"t1_c0\" \"a18\" WHERE \"a18\".\"ent\" = \"a16\".\"en"
+      "t\" AND \"a18\".\"lang\" = ? AND \"a18\".\"item\" = \"a16\".\"parent\" A"
+      "ND \"a18\".\"v3\" IS NOT NULL) AND \"a16\".\"v0\" IN (?, ?) UNION ALL SE"
+      "LECT \"a19\".\"ent\" FROM \"t1_c1\" \"a19\" JOIN \"t1_e\" \"a20\" ON \"a"
+      "20\".\"rid\" = \"a19\".\"ent\" WHERE \"a19\".\"lang\" = \"a20\".\"srclan"
+      "g\" AND NOT EXISTS (SELECT NULL FROM \"t1_c0\" \"a21\" WHERE \"a21\".\"e"
+      "nt\" = \"a19\".\"ent\" AND \"a21\".\"lang\" = ? AND (NOT \"a20\".\"srcla"
+      "ng\" IN (?)) AND \"a21\".\"item\" = \"a19\".\"parent\" AND \"a21\".\"v3"
+      "\" IS NOT NULL) AND \"a19\".\"v0\" IN (?, ?))) AND (NOT (\"a0\".\"rid\" "
+      "IN (SELECT \"a22\".\"ent\" FROM \"t1_c0\" \"a22\" WHERE \"a22\".\"lang\""
+      " = ? AND \"a22\".\"v2\" < \"a0\".\"created\"))))) AND (((NOT ((\"a0\".\""
+      "pid\" = ?))) AND (\"a0\".\"creator\" IS NOT NULL AND (\"a0\".\"creator\""
+      " = ?))) AND ((NULL IS NOT NULL) AND EXISTS (SELECT NULL FROM \"t2_e\" \""
+      "a23\" JOIN \"t2_n\" \"a24\" ON \"a24\".\"rid\" = \"a23\".\"rid\" WHERE ("
+      "(\"a23\".\"rid\" IN (SELECT \"a25\".\"ent\" FROM \"t2_c0\" \"a25\" JOIN "
+      "\"t2_e\" \"a26\" ON \"a26\".\"rid\" = \"a25\".\"ent\" WHERE \"a25\".\"la"
+      "ng\" = ? AND NOT \"a26\".\"srclang\" IN (?) AND \"a25\".\"v1\" = \"a0\"."
+      "\"pid\" UNION ALL SELECT \"a27\".\"ent\" FROM \"t2_c0\" \"a27\" JOIN \"t"
+      "2_e\" \"a28\" ON \"a28\".\"rid\" = \"a27\".\"ent\" WHERE \"a27\".\"lang"
+      "\" = ? AND NOT EXISTS (SELECT NULL FROM \"t2_c0\" \"a29\" WHERE \"a29\"."
+      "\"ent\" = \"a27\".\"ent\" AND \"a29\".\"lang\" = ? AND (NOT \"a28\".\"sr"
+      "clang\" IN (?)) AND \"a29\".\"item\" = \"a27\".\"item\" AND \"a29\".\"v1"
+      "\" IS NOT NULL) AND \"a27\".\"v1\" = \"a0\".\"pid\")) AND EXISTS (SELECT"
+      " NULL FROM \"t2_c0\" \"a30\" LEFT JOIN \"t2_c0\" \"a32\" ON \"a32\".\"en"
+      "t\" = \"a30\".\"ent\" AND \"a32\".\"lang\" = ? AND \"a32\".\"item\" = \""
+      "a30\".\"item\" AND NOT \"a23\".\"srclang\" IN (?) JOIN \"t1_c2\" \"a31\""
+      " ON \"a31\".\"ent\" = \"a0\".\"rid\" WHERE \"a30\".\"ent\" = \"a23\".\"r"
+      "id\" AND \"a30\".\"lang\" = ? AND ((\"a31\".\"lang\" = ? AND NOT \"a0\"."
+      "\"srclang\" IN (?) AND EXISTS (SELECT NULL FROM \"t1_c0\" \"a33\" WHERE "
+      "\"a33\".\"ent\" = \"a31\".\"ent\" AND \"a33\".\"lang\" = ? AND \"a33\"."
+      "\"item\" = \"a31\".\"parent\" AND \"a33\".\"v9\" IS NOT NULL)) OR (\"a31"
+      "\".\"lang\" = \"a0\".\"srclang\" AND NOT EXISTS (SELECT NULL FROM \"t1_c"
+      "0\" \"a34\" WHERE \"a34\".\"ent\" = \"a31\".\"ent\" AND \"a34\".\"lang\""
+      " = ? AND (NOT \"a0\".\"srclang\" IN (?)) AND \"a34\".\"item\" = \"a31\"."
+      "\"parent\" AND \"a34\".\"v9\" IS NOT NULL))) AND COALESCE(\"a32\".\"v0\""
+      ", \"a30\".\"v0\") = \"a31\".\"v0\")))))) ORDER BY \"a2\".\"v1\" DESC, \""
+      "a0\".\"creator\", \"a0\".\"rid\" LIMIT ? OFFSET ?"), c.text[1]);
   Compiled f = CompileOf(sqlstub::FakeDialect(), "s1", p);
   ASSERT_EQ(GDEFSSQL_OK, f.rc);
   EXPECT_EQ(std::string(
       "SELECT [a0].[rid], [a0].[pid] FROM [s1].[t1_e] [a0] JOIN [s1].[t1_n] [a1"
       "] ON [a1].[rid] = [a0].[rid] LEFT JOIN [s1].[t1_c0] [a2] ON [a2].[ent] ="
-      " [a0].[rid] AND [a2].[lang] = :1 WHERE (([a0].[rid] IN (SELECT [a3].[ent"
-      "] FROM [s1].[t1_c0] [a3] JOIN [s1].[t1_e] [a4] ON [a4].[rid] = [a3].[ent"
-      "] WHERE [a3].[lang] = :2 AND NOT [a4].[srclang] IN (:3) AND ([a3].[v0] ="
-      " :4) UNION ALL SELECT [a5].[ent] FROM [s1].[t1_c0] [a5] JOIN [s1].[t1_e]"
-      " [a6] ON [a6].[rid] = [a5].[ent] WHERE [a5].[lang] = :5 AND NOT EXISTS ("
-      "SELECT NULL FROM [s1].[t1_c0] [a7] WHERE [a7].[ent] = [a5].[ent] AND [a7"
-      "].[lang] = :6 AND (NOT [a6].[srclang] IN (:7)) AND [a7].[item] = [a5].[i"
-      "tem] AND [a7].[v0] IS NOT NULL) AND ([a5].[v0] = :8))) AND ([a0].[rid] I"
-      "N (SELECT [a8].[ent] FROM [s1].[t1_c3] [a8] JOIN [s1].[t1_e] [a9] ON [a9"
-      "].[rid] = [a8].[ent] JOIN [s1].[t1_c2] [a10] ON [a10].[ent] = [a8].[ent]"
-      " AND [a10].[lang] = [a8].[lang] AND [a10].[item] = [a8].[parent] WHERE ["
-      "a8].[lang] = :9 AND NOT [a9].[srclang] IN (:10) AND EXISTS (SELECT NULL "
-      "FROM [s1].[t1_c0] [a11] WHERE [a11].[ent] = [a8].[ent] AND [a11].[lang] "
-      "= :11 AND [a11].[item] = [a10].[parent] AND [a11].[v9] IS NOT NULL) AND "
-      "([a8].[v0] > :12) UNION ALL SELECT [a12].[ent] FROM [s1].[t1_c3] [a12] J"
-      "OIN [s1].[t1_e] [a13] ON [a13].[rid] = [a12].[ent] JOIN [s1].[t1_c2] [a1"
-      "4] ON [a14].[ent] = [a12].[ent] AND [a14].[lang] = [a12].[lang] AND [a14"
-      "].[item] = [a12].[parent] WHERE [a12].[lang] = [a13].[srclang] AND NOT E"
-      "XISTS (SELECT NULL FROM [s1].[t1_c0] [a15] WHERE [a15].[ent] = [a12].[en"
-      "t] AND [a15].[lang] = :13 AND (NOT [a13].[srclang] IN (:14)) AND [a15].["
-      "item] = [a14].[parent] AND [a15].[v9] IS NOT NULL) AND ([a12].[v0] > :15"
-      "))) AND ([a0].[rid] IN (SELECT [a16].[ent] FROM [s1].[t1_c1] [a16] JOIN "
-      "[s1].[t1_e] [a17] ON [a17].[rid] = [a16].[ent] WHERE [a16].[lang] = :16 "
-      "AND NOT [a17].[srclang] IN (:17) AND EXISTS (SELECT NULL FROM [s1].[t1_c"
-      "0] [a18] WHERE [a18].[ent] = [a16].[ent] AND [a18].[lang] = :18 AND [a18"
-      "].[item] = [a16].[parent] AND [a18].[v3] IS NOT NULL) AND [a16].[v0] IN "
-      "(:19, :20) UNION ALL SELECT [a19].[ent] FROM [s1].[t1_c1] [a19] JOIN [s1"
-      "].[t1_e] [a20] ON [a20].[rid] = [a19].[ent] WHERE [a19].[lang] = [a20].["
-      "srclang] AND NOT EXISTS (SELECT NULL FROM [s1].[t1_c0] [a21] WHERE [a21]"
-      ".[ent] = [a19].[ent] AND [a21].[lang] = :21 AND (NOT [a20].[srclang] IN "
-      "(:22)) AND [a21].[item] = [a19].[parent] AND [a21].[v3] IS NOT NULL) AND"
-      " [a19].[v0] IN (:23, :24))) AND (NOT ([a0].[rid] IN (SELECT [a22].[ent] "
-      "FROM [s1].[t1_c0] [a22] WHERE [a22].[lang] = :25 AND [a22].[v2] < [a0].["
-      "created]))) AND (NOT (([a0].[pid] = :26))) AND ([a0].[creator] IS NOT NU"
-      "LL AND ([a0].[creator] = :27)) AND (NULL IS NOT NULL) AND EXISTS (SELECT"
-      " NULL FROM [s1].[t2_e] [a23] JOIN [s1].[t2_n] [a24] ON [a24].[rid] = [a2"
-      "3].[rid] WHERE (([a23].[rid] IN (SELECT [a25].[ent] FROM [s1].[t2_c0] [a"
-      "25] JOIN [s1].[t2_e] [a26] ON [a26].[rid] = [a25].[ent] WHERE [a25].[lan"
-      "g] = :28 AND NOT [a26].[srclang] IN (:29) AND [a25].[v1] = [a0].[pid] UN"
-      "ION ALL SELECT [a27].[ent] FROM [s1].[t2_c0] [a27] JOIN [s1].[t2_e] [a28"
-      "] ON [a28].[rid] = [a27].[ent] WHERE [a27].[lang] = :30 AND NOT EXISTS ("
-      "SELECT NULL FROM [s1].[t2_c0] [a29] WHERE [a29].[ent] = [a27].[ent] AND "
-      "[a29].[lang] = :31 AND (NOT [a28].[srclang] IN (:32)) AND [a29].[item] ="
-      " [a27].[item] AND [a29].[v1] IS NOT NULL) AND [a27].[v1] = [a0].[pid])) "
-      "AND EXISTS (SELECT NULL FROM [s1].[t2_c0] [a30] LEFT JOIN [s1].[t2_c0] ["
-      "a32] ON [a32].[ent] = [a30].[ent] AND [a32].[lang] = :33 AND [a32].[item"
-      "] = [a30].[item] AND NOT [a23].[srclang] IN (:34) JOIN [s1].[t1_c2] [a31"
-      "] ON [a31].[ent] = [a0].[rid] WHERE [a30].[ent] = [a23].[rid] AND [a30]."
-      "[lang] = :35 AND (([a31].[lang] = :36 AND NOT [a0].[srclang] IN (:37) AN"
-      "D EXISTS (SELECT NULL FROM [s1].[t1_c0] [a33] WHERE [a33].[ent] = [a31]."
-      "[ent] AND [a33].[lang] = :38 AND [a33].[item] = [a31].[parent] AND [a33]"
-      ".[v9] IS NOT NULL)) OR ([a31].[lang] = [a0].[srclang] AND NOT EXISTS (SE"
-      "LECT NULL FROM [s1].[t1_c0] [a34] WHERE [a34].[ent] = [a31].[ent] AND [a"
-      "34].[lang] = :39 AND (NOT [a0].[srclang] IN (:40)) AND [a34].[item] = [a"
-      "31].[parent] AND [a34].[v9] IS NOT NULL))) AND COALESCE([a32].[v0], [a30"
-      "].[v0]) = [a31].[v0])))) ORDER BY [a2].[v1] DESC NULLS LAST, [a0].[creat"
-      "or] NULLS FIRST, [a0].[rid] LIMIT :41 OFFSET :42"), f.text[1]);
+      " [a0].[rid] AND [a2].[lang] = :1 WHERE (((([a0].[rid] IN (SELECT [a3].[e"
+      "nt] FROM [s1].[t1_c0] [a3] JOIN [s1].[t1_e] [a4] ON [a4].[rid] = [a3].[e"
+      "nt] WHERE [a3].[lang] = :2 AND NOT [a4].[srclang] IN (:3) AND ([a3].[v0]"
+      " = :4) UNION ALL SELECT [a5].[ent] FROM [s1].[t1_c0] [a5] JOIN [s1].[t1_"
+      "e] [a6] ON [a6].[rid] = [a5].[ent] WHERE [a5].[lang] = :5 AND NOT EXISTS"
+      " (SELECT NULL FROM [s1].[t1_c0] [a7] WHERE [a7].[ent] = [a5].[ent] AND ["
+      "a7].[lang] = :6 AND (NOT [a6].[srclang] IN (:7)) AND [a7].[item] = [a5]."
+      "[item] AND [a7].[v0] IS NOT NULL OFFSET 0) AND ([a5].[v0] = :8))) AND (["
+      "a0].[rid] IN (SELECT [a8].[ent] FROM [s1].[t1_c3] [a8] JOIN [s1].[t1_e] "
+      "[a9] ON [a9].[rid] = [a8].[ent] JOIN [s1].[t1_c2] [a10] ON [a10].[ent] ="
+      " [a8].[ent] AND [a10].[lang] = [a8].[lang] AND [a10].[item] = [a8].[pare"
+      "nt] WHERE [a8].[lang] = :9 AND NOT [a9].[srclang] IN (:10) AND EXISTS (S"
+      "ELECT NULL FROM [s1].[t1_c0] [a11] WHERE [a11].[ent] = [a8].[ent] AND [a"
+      "11].[lang] = :11 AND [a11].[item] = [a10].[parent] AND [a11].[v9] IS NOT"
+      " NULL OFFSET 0) AND ([a8].[v0] > :12) UNION ALL SELECT [a12].[ent] FROM "
+      "[s1].[t1_c3] [a12] JOIN [s1].[t1_e] [a13] ON [a13].[rid] = [a12].[ent] J"
+      "OIN [s1].[t1_c2] [a14] ON [a14].[ent] = [a12].[ent] AND [a14].[lang] = ["
+      "a12].[lang] AND [a14].[item] = [a12].[parent] WHERE [a12].[lang] = [a13]"
+      ".[srclang] AND NOT EXISTS (SELECT NULL FROM [s1].[t1_c0] [a15] WHERE [a1"
+      "5].[ent] = [a12].[ent] AND [a15].[lang] = :13 AND (NOT [a13].[srclang] I"
+      "N (:14)) AND [a15].[item] = [a14].[parent] AND [a15].[v9] IS NOT NULL OF"
+      "FSET 0) AND ([a12].[v0] > :15)))) AND (([a0].[rid] IN (SELECT [a16].[ent"
+      "] FROM [s1].[t1_c1] [a16] JOIN [s1].[t1_e] [a17] ON [a17].[rid] = [a16]."
+      "[ent] WHERE [a16].[lang] = :16 AND NOT [a17].[srclang] IN (:17) AND EXIS"
+      "TS (SELECT NULL FROM [s1].[t1_c0] [a18] WHERE [a18].[ent] = [a16].[ent] "
+      "AND [a18].[lang] = :18 AND [a18].[item] = [a16].[parent] AND [a18].[v3] "
+      "IS NOT NULL OFFSET 0) AND [a16].[v0] IN (:19, :20) UNION ALL SELECT [a19"
+      "].[ent] FROM [s1].[t1_c1] [a19] JOIN [s1].[t1_e] [a20] ON [a20].[rid] = "
+      "[a19].[ent] WHERE [a19].[lang] = [a20].[srclang] AND NOT EXISTS (SELECT "
+      "NULL FROM [s1].[t1_c0] [a21] WHERE [a21].[ent] = [a19].[ent] AND [a21].["
+      "lang] = :21 AND (NOT [a20].[srclang] IN (:22)) AND [a21].[item] = [a19]."
+      "[parent] AND [a21].[v3] IS NOT NULL OFFSET 0) AND [a19].[v0] IN (:23, :2"
+      "4))) AND (NOT ([a0].[rid] IN (SELECT [a22].[ent] FROM [s1].[t1_c0] [a22]"
+      " WHERE [a22].[lang] = :25 AND [a22].[v2] < [a0].[created]))))) AND (((NO"
+      "T (([a0].[pid] = :26))) AND ([a0].[creator] IS NOT NULL AND ([a0].[creat"
+      "or] = :27))) AND ((NULL IS NOT NULL) AND EXISTS (SELECT NULL FROM [s1].["
+      "t2_e] [a23] JOIN [s1].[t2_n] [a24] ON [a24].[rid] = [a23].[rid] WHERE (("
+      "[a23].[rid] IN (SELECT [a25].[ent] FROM [s1].[t2_c0] [a25] JOIN [s1].[t2"
+      "_e] [a26] ON [a26].[rid] = [a25].[ent] WHERE [a25].[lang] = :28 AND NOT "
+      "[a26].[srclang] IN (:29) AND [a25].[v1] = [a0].[pid] UNION ALL SELECT [a"
+      "27].[ent] FROM [s1].[t2_c0] [a27] JOIN [s1].[t2_e] [a28] ON [a28].[rid] "
+      "= [a27].[ent] WHERE [a27].[lang] = :30 AND NOT EXISTS (SELECT NULL FROM "
+      "[s1].[t2_c0] [a29] WHERE [a29].[ent] = [a27].[ent] AND [a29].[lang] = :3"
+      "1 AND (NOT [a28].[srclang] IN (:32)) AND [a29].[item] = [a27].[item] AND"
+      " [a29].[v1] IS NOT NULL OFFSET 0) AND [a27].[v1] = [a0].[pid])) AND EXIS"
+      "TS (SELECT NULL FROM [s1].[t2_c0] [a30] LEFT JOIN [s1].[t2_c0] [a32] ON "
+      "[a32].[ent] = [a30].[ent] AND [a32].[lang] = :33 AND [a32].[item] = [a30"
+      "].[item] AND NOT [a23].[srclang] IN (:34) JOIN [s1].[t1_c2] [a31] ON [a3"
+      "1].[ent] = [a0].[rid] WHERE [a30].[ent] = [a23].[rid] AND [a30].[lang] ="
+      " :35 AND (([a31].[lang] = :36 AND NOT [a0].[srclang] IN (:37) AND EXISTS"
+      " (SELECT NULL FROM [s1].[t1_c0] [a33] WHERE [a33].[ent] = [a31].[ent] AN"
+      "D [a33].[lang] = :38 AND [a33].[item] = [a31].[parent] AND [a33].[v9] IS"
+      " NOT NULL OFFSET 0)) OR ([a31].[lang] = [a0].[srclang] AND NOT EXISTS (S"
+      "ELECT NULL FROM [s1].[t1_c0] [a34] WHERE [a34].[ent] = [a31].[ent] AND ["
+      "a34].[lang] = :39 AND (NOT [a0].[srclang] IN (:40)) AND [a34].[item] = ["
+      "a31].[parent] AND [a34].[v9] IS NOT NULL OFFSET 0))) AND COALESCE([a32]."
+      "[v0], [a30].[v0]) = [a31].[v0] OFFSET 0)) OFFSET 0)))) ORDER BY [a2].[v1"
+      "] DESC NULLS LAST, [a0].[creator] NULLS FIRST, [a0].[rid] LIMIT :41 OFFS"
+      "ET :42"), f.text[1]);
   /* The same parameters in the same order: only the words differ. */
   ASSERT_EQ(c.binds[1].size(), f.binds[1].size());
   ASSERT_EQ(42u, c.binds[1].size());
@@ -675,6 +677,293 @@ TEST_F(Compile, TheTiebreakIsTheRowAscending) {
   /* Every match, when no limit is asked: the page is all of them. */
   EXPECT_EQ(INT64_MAX, c.binds[1][0].integer);
   EXPECT_EQ(0, c.binds[1][1].integer);
+}
+
+/* ---- the nested statement ------------------------------------------------ */
+
+/* Customers, their orders listed with the number hidden until the order is
+ * published, and only those customers for whom a row of a relation names one
+ * of the listed orders' skus, or nothing where a line has none: the
+ * membership rule read along a path. */
+struct NestedForm {
+  Q b;
+  GDEFSTOR_NestedNode nodes[3];
+  GDEFSTOR_NestedTarget targets[2];
+  GDEFSTOR_NestedCondition conditions[2];
+  GDEFSTOR_NestedColumn column;
+  GDEFSTOR_NestedQuery query;
+  GDEFSTOR_Type * types[3] = {nullptr, nullptr, nullptr};
+  uint32_t tnos[3] = {2, 1, 3};
+  GDEFSTOR_ModelNestedPlan plan;
+
+  void Build(GDEFSTOR_Store * store, uint64_t limit) {
+    static const GDEFSTOR_QueryLanguage one = {"en", 2};
+    std::memset(nodes, 0, sizeof nodes);
+    std::memset(targets, 0, sizeof targets);
+    std::memset(conditions, 0, sizeof conditions);
+    std::memset(&column, 0, sizeof column);
+    std::memset(&query, 0, sizeof query);
+    std::memset(&plan, 0, sizeof plan);
+    const char * names[3] = {"shop.cust", "shop.order", "shop.member"};
+    for (int i = 0; i < 3; i++) {
+      if (types[i] == nullptr) {
+        ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_get(store, kTenant, 2, names[i],
+            std::strlen(names[i]), &types[i]));
+      }
+      if (i == 2) {
+        break;
+      }
+      targets[i].size = sizeof targets[i];
+      targets[i].type = names[i];
+      targets[i].type_len = std::strlen(names[i]);
+    }
+    for (int i = 0; i < 3; i++) {
+      nodes[i].size = sizeof nodes[i];
+    }
+    /* One on a column, one on the field the list is reached by. */
+    const char * hidden[2] = {"number", "buyer"};
+    for (int i = 0; i < 2; i++) {
+      conditions[i].size = sizeof conditions[i];
+      conditions[i].field = hidden[i];
+      conditions[i].field_len = std::strlen(hidden[i]);
+      conditions[i].when = b.Cmp(GDEFSTOR_QUERY_EQ,
+          b.MetaOp(GDEFSTOR_META_PUBLISHED),
+          b.Vals({Num(GDEFSTOR_FIELD_BOOLEAN, 1)}));
+    }
+    targets[1].conditions = conditions;
+    targets[1].condition_count = 2;
+    nodes[0].kind = GDEFSTOR_NESTED_BASE;
+    nodes[0].targets = &targets[0];
+    nodes[0].target_count = 1;
+    nodes[1].kind = GDEFSTOR_NESTED_REVERSE;
+    nodes[1].field = "buyer";
+    nodes[1].field_len = 5;
+    nodes[1].targets = &targets[1];
+    nodes[1].target_count = 1;
+    nodes[1].listed = 1;
+    nodes[2].kind = GDEFSTOR_NESTED_ITEMS;
+    nodes[2].parent = 1;
+    nodes[2].field = "lines";
+    nodes[2].field_len = 5;
+    GDEFSTOR_QueryOperand sku = b.FieldOp("lines.sku",
+        GDEFSTOR_QUERY_OUTER | GDEFSTOR_QUERY_EMPTY_IF_NONE);
+    sku.node = 2;
+    nodes[0].require = b.Op(GDEFSTOR_QUERY_EXISTS,
+        {b.Op(GDEFSTOR_QUERY_AND,
+            {b.Cmp(GDEFSTOR_QUERY_EQ, b.FieldOp("c0"),
+                 b.Vals({Txt("pr1")})),
+                b.Cmp(GDEFSTOR_QUERY_EQ,
+                    b.FieldOp("c1", GDEFSTOR_QUERY_EMPTY_IF_NONE), sku)})},
+        "shop.member");
+    column.size = sizeof column;
+    column.operand = b.FieldOp("number");
+    column.operand.node = 1;
+    query.size = sizeof query;
+    query.nodes = nodes;
+    query.node_count = 3;
+    query.columns = &column;
+    query.column_count = 1;
+    query.languages = &one;
+    query.language_count = 1;
+    query.limit = limit;
+    plan.alloc = gdefssql_allocator_default();
+    plan.query = &query;
+    plan.types = types;
+    plan.type_count = 3;
+  }
+  std::string Text(const GDEFSSQL_Dialect & d) {
+    GDEFSSQL_Compiled * c = nullptr;
+    EXPECT_EQ(GDEFSSQL_OK, gdefssql_nested_compile(&d, nullptr, &plan, tnos, 3,
+        nullptr, &c));
+    if (c == nullptr) {
+      return std::string();
+    }
+    EXPECT_EQ(1u, gdefssql_compiled_count(c));
+    const char * t = nullptr;
+    size_t n = 0;
+    EXPECT_EQ(GDEFSSQL_OK, gdefssql_compiled_text(c, 0, &t, &n));
+    std::string out(t, n);
+    gdefssql_compiled_free(c);
+    return out;
+  }
+  ~NestedForm() {
+    for (GDEFSTOR_Type * t : types) {
+      gdefstor_type_free(t);
+    }
+  }
+};
+
+TEST_F(Compile, ANestedStatementIsOneTextWhateverThePage) {
+  Open(sqlstub::StdDialect(), false);
+  ASSERT_EQ(GDEFSTOR_OK, Declare(rig.store, "shop.member",
+      {Field("c0", qgen::T, qgen::IDX), Field("c1", qgen::T, qgen::IDX)}));
+  NestedForm f;
+  f.Build(rig.store, 10);
+  std::string ten = f.Text(dialect);
+  f.query.limit = 200;
+  f.query.offset = 40;
+  f.query.row_budget = 7;
+  EXPECT_EQ(ten, f.Text(dialect));
+  EXPECT_EQ(std::string(
+      "WITH \"page\" AS MATERIALIZED (SELECT \"a0\".\"r1\", \"a0\".\"total\", R"
+      "OW_NUMBER() OVER (ORDER BY \"a0\".\"r1\") AS \"pos\" FROM (SELECT \"a1\""
+      ".\"rid\" AS \"r1\", COUNT(*) OVER () AS \"total\" FROM \"t2_e\" \"a1\" C"
+      "ROSS JOIN \"t2_n\" \"a2\" ON \"a2\".\"rid\" = \"a1\".\"rid\" WHERE \"a1"
+      "\".\"rev\" > ? AND EXISTS (SELECT NULL FROM \"t2_n\" \"a3\" WHERE \"a3\""
+      ".\"rid\" = \"a1\".\"rid\" AND \"a3\".\"del\" = ? AND (EXISTS (SELECT NUL"
+      "L FROM (SELECT CAST(? AS INTEGER) AS \"one\") \"a7\" CROSS JOIN \"t1_e\""
+      " \"a8\" ON \"a8\".\"rev\" > ? AND EXISTS (SELECT NULL FROM \"t1_n\" \"a9"
+      "\" WHERE \"a9\".\"rid\" = \"a8\".\"rid\" AND \"a9\".\"del\" = ?) AND EXI"
+      "STS (SELECT NULL FROM \"t1_n\" \"a10\" WHERE \"a10\".\"rid\" = \"a8\".\""
+      "rid\" AND (((\"a10\".\"pub\" = ?)))) AND COALESCE((SELECT \"a11\".\"v4\""
+      " FROM \"t1_c0\" \"a11\" WHERE \"a11\".\"ent\" = \"a8\".\"rid\" AND \"a11"
+      "\".\"lang\" = ? AND NOT \"a8\".\"srclang\" IN (?)), (SELECT \"a12\".\"v4"
+      "\" FROM \"t1_c0\" \"a12\" WHERE \"a12\".\"ent\" = \"a8\".\"rid\" AND \"a"
+      "12\".\"lang\" = ?)) = \"a1\".\"pid\" LEFT JOIN \"t1_n\" \"a13\" ON \"a13"
+      "\".\"rid\" = \"a8\".\"rid\" CROSS JOIN \"t1_c2\" \"a14\" ON \"a14\".\"en"
+      "t\" = \"a8\".\"rid\" AND EXISTS (SELECT NULL FROM \"t1_c2\" \"a15\" WHER"
+      "E \"a15\".\"ent\" = \"a14\".\"ent\" AND \"a15\".\"item\" = \"a14\".\"ite"
+      "m\" AND \"a15\".\"lang\" = \"a14\".\"lang\" AND ((\"a15\".\"lang\" = ? A"
+      "ND NOT \"a8\".\"srclang\" IN (?) AND EXISTS (SELECT NULL FROM \"t1_c0\" "
+      "\"a16\" WHERE \"a16\".\"ent\" = \"a15\".\"ent\" AND \"a16\".\"lang\" = ?"
+      " AND \"a16\".\"item\" = \"a15\".\"parent\" AND \"a16\".\"v9\" IS NOT NUL"
+      "L)) OR (\"a15\".\"lang\" = \"a8\".\"srclang\" AND NOT EXISTS (SELECT NUL"
+      "L FROM \"t1_c0\" \"a17\" WHERE \"a17\".\"ent\" = \"a15\".\"ent\" AND \"a"
+      "17\".\"lang\" = ? AND (NOT \"a8\".\"srclang\" IN (?)) AND \"a17\".\"item"
+      "\" = \"a15\".\"parent\" AND \"a17\".\"v9\" IS NOT NULL)))) CROSS JOIN \""
+      "t3_c0\" \"a6\" ON \"a6\".\"v1\" = \"a14\".\"v0\" AND \"a6\".\"lang\" = ?"
+      " CROSS JOIN \"t3_e\" \"a4\" ON \"a4\".\"rid\" = \"a6\".\"ent\" CROSS JOI"
+      "N \"t3_n\" \"a5\" ON \"a5\".\"rid\" = \"a4\".\"rid\" WHERE (CASE WHEN ("
+      "\"a6\".\"v0\" IS NOT NULL AND (\"a6\".\"v0\" = ?)) THEN (NULL IS NULL) E"
+      "LSE (NULL IS NOT NULL) END AND (NULL IS NULL))) OR (EXISTS (SELECT NULL "
+      "FROM (SELECT CAST(? AS INTEGER) AS \"one\") \"a18\" CROSS JOIN \"t1_e\" "
+      "\"a19\" ON \"a19\".\"rev\" > ? AND EXISTS (SELECT NULL FROM \"t1_n\" \"a"
+      "20\" WHERE \"a20\".\"rid\" = \"a19\".\"rid\" AND \"a20\".\"del\" = ?) AN"
+      "D EXISTS (SELECT NULL FROM \"t1_n\" \"a21\" WHERE \"a21\".\"rid\" = \"a1"
+      "9\".\"rid\" AND (((\"a21\".\"pub\" = ?)))) AND COALESCE((SELECT \"a22\"."
+      "\"v4\" FROM \"t1_c0\" \"a22\" WHERE \"a22\".\"ent\" = \"a19\".\"rid\" AN"
+      "D \"a22\".\"lang\" = ? AND NOT \"a19\".\"srclang\" IN (?)), (SELECT \"a2"
+      "3\".\"v4\" FROM \"t1_c0\" \"a23\" WHERE \"a23\".\"ent\" = \"a19\".\"rid"
+      "\" AND \"a23\".\"lang\" = ?)) = \"a1\".\"pid\" LEFT JOIN \"t1_n\" \"a24"
+      "\" ON \"a24\".\"rid\" = \"a19\".\"rid\" CROSS JOIN \"t1_c2\" \"a25\" ON "
+      "\"a25\".\"ent\" = \"a19\".\"rid\" AND EXISTS (SELECT NULL FROM \"t1_c2\""
+      " \"a26\" WHERE \"a26\".\"ent\" = \"a25\".\"ent\" AND \"a26\".\"item\" = "
+      "\"a25\".\"item\" AND \"a26\".\"lang\" = \"a25\".\"lang\" AND ((\"a26\"."
+      "\"lang\" = ? AND NOT \"a19\".\"srclang\" IN (?) AND EXISTS (SELECT NULL "
+      "FROM \"t1_c0\" \"a27\" WHERE \"a27\".\"ent\" = \"a26\".\"ent\" AND \"a27"
+      "\".\"lang\" = ? AND \"a27\".\"item\" = \"a26\".\"parent\" AND \"a27\".\""
+      "v9\" IS NOT NULL)) OR (\"a26\".\"lang\" = \"a19\".\"srclang\" AND NOT EX"
+      "ISTS (SELECT NULL FROM \"t1_c0\" \"a28\" WHERE \"a28\".\"ent\" = \"a26\""
+      ".\"ent\" AND \"a28\".\"lang\" = ? AND (NOT \"a19\".\"srclang\" IN (?)) A"
+      "ND \"a28\".\"item\" = \"a26\".\"parent\" AND \"a28\".\"v9\" IS NOT NULL)"
+      "))) WHERE COALESCE(\"a25\".\"v0\", ?) = ?) AND EXISTS (SELECT NULL FROM "
+      "\"t3_c0\" \"a31\" CROSS JOIN \"t3_e\" \"a29\" ON \"a29\".\"rid\" = \"a31"
+      "\".\"ent\" CROSS JOIN \"t3_n\" \"a30\" ON \"a30\".\"rid\" = \"a29\".\"ri"
+      "d\" WHERE \"a31\".\"lang\" = ? AND ((\"a31\".\"v0\" = ?) AND CASE WHEN ("
+      "\"a31\".\"v1\" = ? OR \"a31\".\"v1\" IS NULL) THEN (NULL IS NULL) ELSE ("
+      "NULL IS NOT NULL) END))))) ORDER BY \"a1\".\"rid\" LIMIT ? OFFSET ?) \"a"
+      "0\") SELECT \"a32\".\"pos\" AS \"pos\", CAST(? AS INTEGER) AS \"n1\", CA"
+      "ST(? AS INTEGER) AS \"i1\", CAST(? AS INTEGER) AS \"n2\", CAST(? AS INTE"
+      "GER) AS \"i2\", CAST(? AS INTEGER) AS \"n3\", CAST(? AS INTEGER) AS \"i3"
+      "\", CAST(? AS INTEGER) AS \"n4\", CAST(? AS INTEGER) AS \"i4\", CAST(NUL"
+      "L AS INTEGER) AS \"list_total\", \"a32\".\"total\" AS \"base_total\", CA"
+      "ST(NULL AS TEXT) AS \"v0\", CAST(NULL AS TEXT) AS \"g0\" FROM \"page\" "
+      "\"a32\" LEFT JOIN \"t2_e\" \"a33\" ON \"a33\".\"rid\" = \"a32\".\"r1\" L"
+      "EFT JOIN \"t2_n\" \"a34\" ON \"a34\".\"rid\" = \"a33\".\"rid\" UNION ALL"
+      " SELECT \"a35\".\"pos\" AS \"pos\", CAST(? AS INTEGER) AS \"n1\", \"a35"
+      "\".\"i1\" AS \"i1\", CAST(? AS INTEGER) AS \"n2\", CAST(? AS INTEGER) AS"
+      " \"i2\", CAST(? AS INTEGER) AS \"n3\", CAST(? AS INTEGER) AS \"i3\", CAS"
+      "T(? AS INTEGER) AS \"n4\", CAST(? AS INTEGER) AS \"i4\", \"a35\".\"total"
+      "\" AS \"list_total\", CAST(NULL AS INTEGER) AS \"base_total\", CASE WHEN"
+      " (((\"a48\".\"pub\" = ?))) THEN COALESCE((SELECT \"a49\".\"v0\" FROM \"t"
+      "1_c0\" \"a49\" WHERE \"a49\".\"ent\" = \"a47\".\"rid\" AND \"a49\".\"lan"
+      "g\" = ? AND NOT \"a47\".\"srclang\" IN (?)), (SELECT \"a50\".\"v0\" FROM"
+      " \"t1_c0\" \"a50\" WHERE \"a50\".\"ent\" = \"a47\".\"rid\" AND \"a50\"."
+      "\"lang\" = ?)) END AS \"v0\", CASE WHEN (((\"a48\".\"pub\" = ?))) THEN C"
+      "ASE WHEN (SELECT \"a51\".\"v0\" FROM \"t1_c0\" \"a51\" WHERE \"a51\".\"e"
+      "nt\" = \"a47\".\"rid\" AND \"a51\".\"lang\" = ? AND NOT \"a47\".\"srclan"
+      "g\" IN (?)) IS NOT NULL THEN CAST(? AS TEXT) ELSE \"a47\".\"srclang\" EN"
+      "D END AS \"g0\" FROM (SELECT \"a36\".\"pos\", \"a36\".\"i1\", \"a36\".\""
+      "total\", \"a36\".\"item\", \"a36\".\"ilang\", \"a36\".\"r1\" FROM (SELEC"
+      "T \"a37\".\"pos\", ROW_NUMBER() OVER (PARTITION BY \"a37\".\"pos\" ORDER"
+      " BY \"a37\".\"rid\") AS \"i1\", COUNT(*) OVER (PARTITION BY \"a37\".\"po"
+      "s\") AS \"total\", \"a37\".\"item\", \"a37\".\"ilang\", \"a37\".\"r1\" F"
+      "ROM (SELECT DISTINCT \"a38\".\"pos\" AS \"pos\", \"a41\".\"rid\" AS \"ri"
+      "d\", CAST(NULL AS INTEGER) AS \"item\", CAST(NULL AS TEXT) AS \"ilang\","
+      " \"a41\".\"rid\" AS \"r1\" FROM \"page\" \"a38\" LEFT JOIN \"t2_e\" \"a3"
+      "9\" ON \"a39\".\"rid\" = \"a38\".\"r1\" LEFT JOIN \"t2_n\" \"a40\" ON \""
+      "a40\".\"rid\" = \"a39\".\"rid\" CROSS JOIN \"t1_e\" \"a41\" ON \"a41\"."
+      "\"rev\" > ? AND EXISTS (SELECT NULL FROM \"t1_n\" \"a42\" WHERE \"a42\"."
+      "\"rid\" = \"a41\".\"rid\" AND \"a42\".\"del\" = ?) AND EXISTS (SELECT NU"
+      "LL FROM \"t1_n\" \"a43\" WHERE \"a43\".\"rid\" = \"a41\".\"rid\" AND ((("
+      "\"a43\".\"pub\" = ?)))) AND COALESCE((SELECT \"a44\".\"v4\" FROM \"t1_c0"
+      "\" \"a44\" WHERE \"a44\".\"ent\" = \"a41\".\"rid\" AND \"a44\".\"lang\" "
+      "= ? AND NOT \"a41\".\"srclang\" IN (?)), (SELECT \"a45\".\"v4\" FROM \"t"
+      "1_c0\" \"a45\" WHERE \"a45\".\"ent\" = \"a41\".\"rid\" AND \"a45\".\"lan"
+      "g\" = ?)) = \"a39\".\"pid\" LEFT JOIN \"t1_n\" \"a46\" ON \"a46\".\"rid"
+      "\" = \"a41\".\"rid\" WHERE (NULL IS NULL)) \"a37\") \"a36\" WHERE \"a36"
+      "\".\"i1\" <= ?) \"a35\" LEFT JOIN \"t1_e\" \"a47\" ON \"a47\".\"rid\" = "
+      "\"a35\".\"r1\" LEFT JOIN \"t1_n\" \"a48\" ON \"a48\".\"rid\" = \"a47\"."
+      "\"rid\" UNION ALL SELECT CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? "
+      "AS INTEGER), CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS INTEGER),"
+      " CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(NULL A"
+      "S INTEGER), (SELECT COUNT(*) FROM \"t2_e\" \"a52\" WHERE \"a52\".\"rev\""
+      " > ? AND EXISTS (SELECT NULL FROM \"t2_n\" \"a53\" WHERE \"a53\".\"rid\""
+      " = \"a52\".\"rid\" AND \"a53\".\"del\" = ? AND (EXISTS (SELECT NULL FROM"
+      " (SELECT CAST(? AS INTEGER) AS \"one\") \"a57\" CROSS JOIN \"t1_e\" \"a5"
+      "8\" ON \"a58\".\"rev\" > ? AND EXISTS (SELECT NULL FROM \"t1_n\" \"a59\""
+      " WHERE \"a59\".\"rid\" = \"a58\".\"rid\" AND \"a59\".\"del\" = ?) AND EX"
+      "ISTS (SELECT NULL FROM \"t1_n\" \"a60\" WHERE \"a60\".\"rid\" = \"a58\"."
+      "\"rid\" AND (((\"a60\".\"pub\" = ?)))) AND COALESCE((SELECT \"a61\".\"v4"
+      "\" FROM \"t1_c0\" \"a61\" WHERE \"a61\".\"ent\" = \"a58\".\"rid\" AND \""
+      "a61\".\"lang\" = ? AND NOT \"a58\".\"srclang\" IN (?)), (SELECT \"a62\"."
+      "\"v4\" FROM \"t1_c0\" \"a62\" WHERE \"a62\".\"ent\" = \"a58\".\"rid\" AN"
+      "D \"a62\".\"lang\" = ?)) = \"a52\".\"pid\" LEFT JOIN \"t1_n\" \"a63\" ON"
+      " \"a63\".\"rid\" = \"a58\".\"rid\" CROSS JOIN \"t1_c2\" \"a64\" ON \"a64"
+      "\".\"ent\" = \"a58\".\"rid\" AND EXISTS (SELECT NULL FROM \"t1_c2\" \"a6"
+      "5\" WHERE \"a65\".\"ent\" = \"a64\".\"ent\" AND \"a65\".\"item\" = \"a64"
+      "\".\"item\" AND \"a65\".\"lang\" = \"a64\".\"lang\" AND ((\"a65\".\"lang"
+      "\" = ? AND NOT \"a58\".\"srclang\" IN (?) AND EXISTS (SELECT NULL FROM "
+      "\"t1_c0\" \"a66\" WHERE \"a66\".\"ent\" = \"a65\".\"ent\" AND \"a66\".\""
+      "lang\" = ? AND \"a66\".\"item\" = \"a65\".\"parent\" AND \"a66\".\"v9\" "
+      "IS NOT NULL)) OR (\"a65\".\"lang\" = \"a58\".\"srclang\" AND NOT EXISTS "
+      "(SELECT NULL FROM \"t1_c0\" \"a67\" WHERE \"a67\".\"ent\" = \"a65\".\"en"
+      "t\" AND \"a67\".\"lang\" = ? AND (NOT \"a58\".\"srclang\" IN (?)) AND \""
+      "a67\".\"item\" = \"a65\".\"parent\" AND \"a67\".\"v9\" IS NOT NULL)))) C"
+      "ROSS JOIN \"t3_c0\" \"a56\" ON \"a56\".\"v1\" = \"a64\".\"v0\" AND \"a56"
+      "\".\"lang\" = ? CROSS JOIN \"t3_e\" \"a54\" ON \"a54\".\"rid\" = \"a56\""
+      ".\"ent\" CROSS JOIN \"t3_n\" \"a55\" ON \"a55\".\"rid\" = \"a54\".\"rid"
+      "\" WHERE (CASE WHEN (\"a56\".\"v0\" IS NOT NULL AND (\"a56\".\"v0\" = ?)"
+      ") THEN (NULL IS NULL) ELSE (NULL IS NOT NULL) END AND (NULL IS NULL))) O"
+      "R (EXISTS (SELECT NULL FROM (SELECT CAST(? AS INTEGER) AS \"one\") \"a68"
+      "\" CROSS JOIN \"t1_e\" \"a69\" ON \"a69\".\"rev\" > ? AND EXISTS (SELECT"
+      " NULL FROM \"t1_n\" \"a70\" WHERE \"a70\".\"rid\" = \"a69\".\"rid\" AND "
+      "\"a70\".\"del\" = ?) AND EXISTS (SELECT NULL FROM \"t1_n\" \"a71\" WHERE"
+      " \"a71\".\"rid\" = \"a69\".\"rid\" AND (((\"a71\".\"pub\" = ?)))) AND CO"
+      "ALESCE((SELECT \"a72\".\"v4\" FROM \"t1_c0\" \"a72\" WHERE \"a72\".\"ent"
+      "\" = \"a69\".\"rid\" AND \"a72\".\"lang\" = ? AND NOT \"a69\".\"srclang"
+      "\" IN (?)), (SELECT \"a73\".\"v4\" FROM \"t1_c0\" \"a73\" WHERE \"a73\"."
+      "\"ent\" = \"a69\".\"rid\" AND \"a73\".\"lang\" = ?)) = \"a52\".\"pid\" L"
+      "EFT JOIN \"t1_n\" \"a74\" ON \"a74\".\"rid\" = \"a69\".\"rid\" CROSS JOI"
+      "N \"t1_c2\" \"a75\" ON \"a75\".\"ent\" = \"a69\".\"rid\" AND EXISTS (SEL"
+      "ECT NULL FROM \"t1_c2\" \"a76\" WHERE \"a76\".\"ent\" = \"a75\".\"ent\" "
+      "AND \"a76\".\"item\" = \"a75\".\"item\" AND \"a76\".\"lang\" = \"a75\"."
+      "\"lang\" AND ((\"a76\".\"lang\" = ? AND NOT \"a69\".\"srclang\" IN (?) A"
+      "ND EXISTS (SELECT NULL FROM \"t1_c0\" \"a77\" WHERE \"a77\".\"ent\" = \""
+      "a76\".\"ent\" AND \"a77\".\"lang\" = ? AND \"a77\".\"item\" = \"a76\".\""
+      "parent\" AND \"a77\".\"v9\" IS NOT NULL)) OR (\"a76\".\"lang\" = \"a69\""
+      ".\"srclang\" AND NOT EXISTS (SELECT NULL FROM \"t1_c0\" \"a78\" WHERE \""
+      "a78\".\"ent\" = \"a76\".\"ent\" AND \"a78\".\"lang\" = ? AND (NOT \"a69"
+      "\".\"srclang\" IN (?)) AND \"a78\".\"item\" = \"a76\".\"parent\" AND \"a"
+      "78\".\"v9\" IS NOT NULL)))) WHERE COALESCE(\"a75\".\"v0\", ?) = ?) AND E"
+      "XISTS (SELECT NULL FROM \"t3_c0\" \"a81\" CROSS JOIN \"t3_e\" \"a79\" ON"
+      " \"a79\".\"rid\" = \"a81\".\"ent\" CROSS JOIN \"t3_n\" \"a80\" ON \"a80"
+      "\".\"rid\" = \"a79\".\"rid\" WHERE \"a81\".\"lang\" = ? AND ((\"a81\".\""
+      "v0\" = ?) AND CASE WHEN (\"a81\".\"v1\" = ? OR \"a81\".\"v1\" IS NULL) T"
+      "HEN (NULL IS NULL) ELSE (NULL IS NOT NULL) END)))))), CAST(NULL AS TEXT)"
+      " AS \"v0\", CAST(NULL AS TEXT) AS \"g0\" WHERE NOT EXISTS (SELECT NULL F"
+      "ROM \"page\") ORDER BY \"pos\", \"n1\", \"i1\", \"n2\", \"i2\", \"n3\", "
+      "\"i3\", \"n4\", \"i4\" LIMIT ?"), ten);
 }
 
 }  // namespace

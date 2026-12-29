@@ -47,6 +47,7 @@
 #define gdefssql_sb_init GHOTIIO_DEFSSQL(gdefssql_sb_init)
 #define gdefssql_sb_free GHOTIIO_DEFSSQL(gdefssql_sb_free)
 #define gdefssql_sb_reset GHOTIIO_DEFSSQL(gdefssql_sb_reset)
+#define gdefssql_sb_rotate GHOTIIO_DEFSSQL(gdefssql_sb_rotate)
 #define gdefssql_sb_kw GHOTIIO_DEFSSQL(gdefssql_sb_kw)
 #define gdefssql_sb_ident GHOTIIO_DEFSSQL(gdefssql_sb_ident)
 #define gdefssql_sb_table GHOTIIO_DEFSSQL(gdefssql_sb_table)
@@ -165,6 +166,12 @@ void gdefssql_sb_init(GDEFSSQL_Sb * b, const GDEFSTOR_Allocator * alloc,
 void gdefssql_sb_free(GDEFSSQL_Sb * b);
 /* Empty the text and the parameters, keep the buffers and the error. */
 void gdefssql_sb_reset(GDEFSSQL_Sb * b);
+/* Put the text from @p mid to the end before the text from @p from to @p mid:
+ * a statement's select list, written after the FROM list that names what it
+ * reads. The parameters from @p bind_from and @p bind_mid move with their
+ * text where the dialect binds by position. */
+void gdefssql_sb_rotate(GDEFSSQL_Sb * b, size_t from, size_t mid,
+    size_t bind_from, size_t bind_mid);
 /* Fixed vocabulary: a string literal of this library, written as is. */
 void gdefssql_sb_kw(GDEFSSQL_Sb * b, const char * kw);
 /* A generated identifier, quoted. Anything else stops the builder with

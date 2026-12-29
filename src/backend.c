@@ -33,6 +33,7 @@
 
 #include <ghoti.io/defiant-storage-sql/macros.h>
 #include "backend_internal.h"
+#include "compile_internal.h"
 
 #include <ghoti.io/cutil/allocator.h>
 #include <string.h>
@@ -2395,6 +2396,244 @@ static GDEFSTOR_Result run_query(Cx * c, const GDEFSTOR_ModelPlan * plan,
   return rc;
 }
 
+/* ---- nested queries ------------------------------------------------------- */
+
+/* The columns before a nested statement's values (compile_internal.h). */
+enum {
+  NESTED_POS = 0,
+  NESTED_PAIRS = 1, /* n1, i1, ... */
+  NESTED_LIST_TOTAL = NESTED_PAIRS + 2 * GDEFSTOR_NESTED_MAX_DEPTH,
+  NESTED_BASE_TOTAL,
+  NESTED_VALUES
+};
+
+/* Column @p at as a value of @p slot, its bytes borrowed until the next step;
+ * type 0 for NULL. */
+static GDEFSTOR_Result nested_value(St * s, unsigned at,
+    const GDEFSSQL_NestedSlot * slot, GDEFSTOR_Value * out) {
+  GDEFSTOR_Result rc;
+  int nul = 0;
+  memset(out, 0, sizeof *out);
+  if (slot->personal || slot->type == GDEFSTOR_FIELD_TEXT ||
+      slot->type == GDEFSTOR_FIELD_REFERENCE) {
+    rc = gdefssql_st_bytes(s, at,
+        slot->personal ? GDEFSSQL_DATUM_BYTES : GDEFSSQL_DATUM_TEXT,
+        &out->bytes, &out->len, &nul);
+  } else if (slot->type == GDEFSTOR_FIELD_FLOAT) {
+    rc = gdefssql_st_real(s, at, &out->real, &nul);
+  } else {
+    rc = gdefssql_st_int(s, at, &out->integer, &nul);
+  }
+  if (rc == GDEFSTOR_OK && !nul) {
+    out->type = slot->type;
+  }
+  return rc;
+}
+
+/* Column @p column of the statement's current row into @p out, @p at moved
+ * past what it read. */
+static GDEFSTOR_Result nested_cell(const GDEFSTOR_Allocator * alloc, St * s,
+    unsigned * at, const GDEFSSQL_NestedSlot * slot,
+    GDEFSTOR_ModelNestedValue * out) {
+  GDEFSTOR_Value v;
+  const uint8_t * p = NULL;
+  size_t len = 0;
+  int nul = 0;
+  GDEFSTOR_Result rc = nested_value(s, *at, slot, &v);
+  *at += 1;
+  if (rc == GDEFSTOR_OK) {
+    /* Copied now: reading another column may move the bytes. */
+    out->value = v;
+    out->value.bytes = NULL;
+    if (v.len != 0) {
+      out->value.bytes = (const uint8_t *)dup(alloc, v.bytes, v.len);
+      if (out->value.bytes == NULL) {
+        return GDEFSTOR_ERR_OOM;
+      }
+    }
+    if (v.type == GDEFSTOR_FIELD_FLOAT && v.real == 0.0) {
+      out->value.real = 0.0; /* -0.0 reads as 0.0, as the reference has it */
+    }
+  }
+  if (slot->language) {
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_bytes(s, *at, GDEFSSQL_DATUM_TEXT, &p, &len, &nul);
+    }
+    if (rc == GDEFSTOR_OK && !nul && len != 0 && out->value.type != 0) {
+      out->language = dup(alloc, p, len);
+      if (out->language == NULL) {
+        return GDEFSTOR_ERR_OOM;
+      }
+      out->language_len = len;
+    }
+    *at += 1;
+  }
+  if (slot->personal) {
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_bytes(s, *at, GDEFSSQL_DATUM_TEXT, &p, &len, &nul);
+    }
+    if (rc == GDEFSTOR_OK && !nul && out->value.type != 0) {
+      out->value.subject = (const uint8_t *)dup(alloc, p, len);
+      if (out->value.subject == NULL) {
+        return GDEFSTOR_ERR_OOM;
+      }
+      out->value.subject_len = len;
+    }
+    *at += 1;
+  }
+  return rc;
+}
+
+/* The statement's current row: a result row appended to @p out, or the one
+ * that only carries a total. */
+static GDEFSTOR_Result nested_row(const GDEFSTOR_Allocator * alloc, St * s,
+    const GDEFSTOR_NestedQuery * q, const GDEFSSQL_NestedSlot * slots,
+    GDEFSTOR_ModelNestedHits * out, size_t * cap) {
+  GDEFSTOR_ModelNestedRow row;
+  int64_t v = 0;
+  int64_t total = 0;
+  int nul = 0;
+  size_t k;
+  unsigned at = NESTED_VALUES;
+  GDEFSTOR_Result rc;
+  memset(&row, 0, sizeof row);
+  rc = gdefssql_st_int(s, NESTED_POS, &v, NULL);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  if (v < 0) {
+    return GDEFSTOR_ERR_CORRUPT;
+  }
+  row.position = (uint64_t)v;
+  for (k = 0; rc == GDEFSTOR_OK && k < GDEFSTOR_NESTED_MAX_DEPTH; k++) {
+    int64_t node = 0;
+    int64_t item = 0;
+    rc = gdefssql_st_int(s, (unsigned)(NESTED_PAIRS + 2 * k), &node, NULL);
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_int(s, (unsigned)(NESTED_PAIRS + 2 * k + 1), &item,
+          NULL);
+    }
+    if (rc == GDEFSTOR_OK && node != 0) {
+      row.node = (size_t)node;
+      row.list_node[k] = (size_t)node;
+      row.item[k] = (uint64_t)item;
+      row.pair_count = k + 1;
+    }
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefssql_st_int(s, NESTED_LIST_TOTAL, &v, &nul);
+    row.list_total = rc == GDEFSTOR_OK && !nul ? (uint64_t)v : 0;
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefssql_st_int(s, NESTED_BASE_TOTAL, &total, &nul);
+    if (rc == GDEFSTOR_OK && !nul) {
+      if (total < 0) {
+        return GDEFSTOR_ERR_CORRUPT;
+      }
+      out->total = (uint64_t)total;
+    }
+  }
+  if (rc != GDEFSTOR_OK || row.position == 0) {
+    return rc;
+  }
+  if (q->row_budget != 0 && out->count >= q->row_budget) {
+    return GDEFSTOR_ERR_BUDGET;
+  }
+  if (out->count == *cap) {
+    size_t grown = *cap == 0 ? 16 : *cap * 2;
+    GDEFSTOR_ModelNestedRow * rows =
+        (GDEFSTOR_ModelNestedRow *)gcu_allocator_realloc(alloc, out->rows,
+            grown * sizeof *rows);
+    if (rows == NULL) {
+      return GDEFSTOR_ERR_OOM;
+    }
+    out->rows = rows;
+    *cap = grown;
+  }
+  if (out->column_count != 0) {
+    row.values = (GDEFSTOR_ModelNestedValue *)gdefssql_mem0(alloc,
+        out->column_count * sizeof *row.values);
+    if (row.values == NULL) {
+      return GDEFSTOR_ERR_OOM;
+    }
+  }
+  out->rows[out->count] = row;
+  out->count += 1;
+  for (k = 0; rc == GDEFSTOR_OK && k < out->column_count; k++) {
+    rc = nested_cell(alloc, s, &at, &slots[k], &row.values[k]);
+  }
+  return rc;
+}
+
+/* The one data statement of @p plan, over the read @p c holds. */
+static GDEFSTOR_Result run_nested(Cx * c, const GDEFSTOR_ModelNestedPlan * plan,
+    GDEFSTOR_ModelNestedHits * out) {
+  const GDEFSTOR_Allocator * alloc =
+      plan->alloc != NULL ? plan->alloc : gcu_allocator_default();
+  GDEFSSQL_NestedSlot * slots = NULL;
+  uint32_t * tnos;
+  size_t i;
+  size_t cap = 0;
+  Sb sb;
+  St s;
+  int row = 0;
+  GDEFSTOR_Result rc = GDEFSTOR_OK;
+  tnos = (uint32_t *)gdefssql_mem0(c->b->alloc,
+      (plan->type_count + 1) * sizeof *tnos);
+  if (tnos == NULL) {
+    return GDEFSTOR_ERR_OOM;
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < plan->type_count; i++) {
+    rc = tno_of(c, plan->types[i], &tnos[i]);
+  }
+  sb_open(&sb, c);
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefssql_compile_nested(&c->b->d, c->qual, plan, tnos,
+        plan->type_count, &sb, &slots);
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefssql_st_open(c, &sb, &s);
+    while (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_step(&s, &row);
+      if (rc != GDEFSTOR_OK || !row) {
+        break;
+      }
+      rc = nested_row(alloc, &s, plan->query, slots, out, &cap);
+    }
+    gdefssql_st_close(&s);
+  }
+  gcu_allocator_free(sb.alloc, slots);
+  gdefssql_sb_free(&sb);
+  gcu_allocator_free(c->b->alloc, tnos);
+  return rc;
+}
+
+static GDEFSTOR_Result m_nested_query(void * ctx, const char * tenant,
+    size_t tenant_len, const GDEFSTOR_ModelNestedPlan * plan,
+    GDEFSTOR_ModelNestedHits * out) {
+  Back * b = (Back *)ctx;
+  Rd r;
+  GDEFSTOR_Result rc;
+  if (plan == NULL || plan->query == NULL || out == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  memset(out, 0, sizeof *out);
+  out->column_count = plan->query->column_count;
+  rc = rd_open(b, NULL, tenant, tenant_len, &r);
+  if (rc != GDEFSTOR_OK || r.empty) {
+    return rc;
+  }
+  rc = run_nested(r.c, plan, out);
+  rc = rd_close(&r, rc);
+  if (rc != GDEFSTOR_OK) {
+    gdefstor_model_nested_hits_release(plan->alloc != NULL
+            ? plan->alloc
+            : gcu_allocator_default(),
+        out);
+  }
+  return rc;
+}
+
 static GDEFSTOR_Result m_query(void * ctx, const char * tenant,
     size_t tenant_len, const GDEFSTOR_ModelPlan * plan,
     GDEFSTOR_ModelHits * out) {
@@ -4674,6 +4913,8 @@ GDEFSSQL_Result gdefssql_model_backend(const GDEFSSQL_Dialect * dialect,
   out->reference_values = m_reference_values;
   out->draft_list = m_draft_list;
   out->query = m_query;
+  out->nested_ctx = b;
+  out->nested_query = m_nested_query;
   out->rebuild = m_rebuild;
   out->dump = m_dump;
   out->index_ctx = b;

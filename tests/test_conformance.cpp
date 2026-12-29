@@ -36,6 +36,9 @@
 #include "conformance_rig.h"
 
 #include "model.inc"
+namespace model_conformance {
+#include "membership.inc"
+} // namespace model_conformance
 
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);

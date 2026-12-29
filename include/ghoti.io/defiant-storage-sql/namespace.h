@@ -52,6 +52,7 @@
 #define gdefssql_dialect_check GHOTIIO_DEFSSQL(gdefssql_dialect_check)
 #define gdefssql_keystore_backend GHOTIIO_DEFSSQL(gdefssql_keystore_backend)
 #define gdefssql_model_backend GHOTIIO_DEFSSQL(gdefssql_model_backend)
+#define gdefssql_nested_compile GHOTIIO_DEFSSQL(gdefssql_nested_compile)
 #define gdefssql_query_compile GHOTIIO_DEFSSQL(gdefssql_query_compile)
 #define gdefssql_result_from_port GHOTIIO_DEFSSQL(gdefssql_result_from_port)
 #define gdefssql_result_string GHOTIIO_DEFSSQL(gdefssql_result_string)

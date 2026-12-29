@@ -56,6 +56,9 @@
  * - the total is a `COUNT(*)` of the same predicate, with no page; the page
  *   is `LIMIT ? OFFSET ?`, every match being INT64_MAX.
  *
+ * A nested query (nested_query.h) compiles to one statement of its own,
+ * gdefssql_nested_compile().
+ *
  * Anything else is refused with ::GDEFSSQL_ERR_UNSUPPORTED: a CONST operand
  * outside blind equality, a personal or group field, a node or flag this
  * compiler does not know. A statement that would need more parameters than the dialect allows
@@ -108,7 +111,31 @@ GDEFSSQL_API GDEFSSQL_Result gdefssql_query_compile(
     size_t type_number_count, const GDEFSSQL_Allocator * allocator,
     GDEFSSQL_Compiled ** out);
 
-/** @return The statements: 1 for a count-only plan, else 2. */
+/**
+ * @brief Compile a checked nested plan (nested_query.h) to its one statement.
+ *
+ * The statement returns exactly the rows gdefstor_model_nested_scan() would,
+ * in order: columns `pos`, four (list node, item number) pairs (unused ones
+ * 0), the row's list total, the total of matches (on base rows), then for each
+ * column of the query its value, its language where it has one and, for a
+ * personal value, its subject. A row whose `pos` is 0 is not a result row: it
+ * carries the total of a page past the end. Its text does not depend on the
+ * page size, the offset or the data.
+ *
+ * @param plan A plan the port checked. Its constants are borrowed.
+ * @param type_numbers The number `N` of the tables of each of
+ *   GDEFSTOR_ModelNestedPlan::types, in order.
+ * @return ::GDEFSSQL_OK, ::GDEFSSQL_ERR_INVALID, ::GDEFSSQL_ERR_UNSUPPORTED,
+ *   ::GDEFSSQL_ERR_LIMIT (too many parameters or joined tables for the
+ *   dialect), or ::GDEFSSQL_ERR_OOM.
+ */
+GDEFSSQL_API GDEFSSQL_Result gdefssql_nested_compile(
+    const GDEFSSQL_Dialect * dialect, const char * qualifier,
+    const GDEFSTOR_ModelNestedPlan * plan, const uint32_t * type_numbers,
+    size_t type_number_count, const GDEFSSQL_Allocator * allocator,
+    GDEFSSQL_Compiled ** out);
+
+/** @return The statements: 1 for a count-only plan or a nested one, else 2. */
 GDEFSSQL_API size_t gdefssql_compiled_count(const GDEFSSQL_Compiled * c);
 
 /**

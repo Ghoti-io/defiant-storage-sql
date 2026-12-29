@@ -81,16 +81,12 @@ plantm value-concatenated testQuery 'Compile.EveryConstantIsABind' \
 # The last clause of every AND dropped from the WHERE.
 plant dropped-where-clause src/compile.c testAgreement \
   'Agreement.RandomQueriesMatchTheReferenceScan' \
-  '    for (i = 0; i < n->child_count; i++) {
-      if (i > 0) {
-        gdefssql_sb_kw(q->sb, n->op == GDEFSTOR_QUERY_AND ? " AND " : " OR ");' \
-  '    for (i = 0; i < n->child_count; i++) {
-      if (n->op == GDEFSTOR_QUERY_AND && i > 0 && i + 1 == n->child_count &&
-          n->children[i]->op != GDEFSTOR_QUERY_EXISTS) {
-        break;
-      }
-      if (i > 0) {
-        gdefssql_sb_kw(q->sb, n->op == GDEFSTOR_QUERY_AND ? " AND " : " OR ");'
+  '      size_t count = n->child_count;' \
+  '      size_t count =
+          n->op == GDEFSTOR_QUERY_AND && n->child_count > 1 &&
+                  n->children[n->child_count - 1]->op != GDEFSTOR_QUERY_EXISTS
+              ? n->child_count - 1
+              : n->child_count;'
 
 # A field that stops being indexed has its index dropped: a schema step
 # that is not additive.
@@ -377,9 +373,14 @@ plant hidden-value-blind-matched src/compile.c testConformance \
   'ModelLanguageBlind.BlindRowsAndSubjectsNameTheirLanguage' \
   '  gdefssql_sb_kw(q->sb, " WHERE ");
   arm(q, f, &it, x, k);
+  if (only != NULL) {
+    gdefssql_sb_kw(q->sb, " AND ");
+    same_col(q, it.a, only, "item");
+  }
   gdefssql_sb_kw(q->sb, " AND ");
   col_is(q, a, "fld");' \
   '  (void)k;
+  (void)only;
   gdefssql_sb_kw(q->sb, " WHERE ");
   col_is(q, a, "fld");'
 
@@ -423,6 +424,121 @@ plant revision-who-is-the-creator src/compile.c testConformance \
       out->alias = s->e;
       out->column = "creator";
       out->type = GDEFSTOR_FIELD_REFERENCE;'
+
+# The membership predicate (ModelMembership) ---------------------------------
+
+plant_control testConformance 'ModelMembership.*'
+
+# The second arm of a tie dropped: a row whose column is empty or has no
+# value grants nothing.
+plant membership-empty-arm-dropped src/compile.c testConformance \
+  'ModelMembership.AColumnAgainstEveryKindOfOperandOfTheRecord' \
+  '  if (seek.inner_empty || seek.outer_empty) {' \
+  '  if (0) {'
+
+# The second arm without its guard: an empty row grants every record.
+plant membership-empty-arm-unguarded src/compile.c testConformance \
+  'ModelMembership.AColumnAgainstEveryKindOfOperandOfTheRecord' \
+  '    empty_guard(q, &seek, &inner, here);' \
+  '    truth(q, 1);'
+
+# The case of a column with no value dropped from the second arm.
+plant membership-null-row-dropped src/compile.c testConformance \
+  'ModelMembership.AColumnAgainstEveryKindOfOperandOfTheRecord' \
+  '  if (a->seek->inner_empty) {
+    gdefssql_sb_kw(q->sb, " OR ");' \
+  '  if (0) {
+    gdefssql_sb_kw(q->sb, " OR ");'
+
+# A multi-valued outer field sought by a scalar subquery: its first value.
+plant membership-scalar-subquery src/compile.c testConformance \
+  'ModelMembership.AColumnAgainstEveryKindOfOperandOfTheRecord' \
+  '      value_of(q, &o, &it);
+      gdefssql_sb_kw(q->sb, " AND ");' \
+  '      {
+        char one[GDEFSSQL_NAME_CAP];
+        next_alias(q, one);
+        gdefssql_sb_kw(q->sb, "(SELECT ");
+        field_col(q, one, &o);
+        gdefssql_sb_kw(q->sb, " FROM ");
+        gdefssql_sb_table(q->sb, items_table);
+        gdefssql_sb_kw(q->sb, " ");
+        gdefssql_sb_ident(q->sb, one);
+        gdefssql_sb_kw(q->sb, " WHERE ");
+        col_is(q, one, "ent");
+        gdefssql_sb_col(q->sb, o.owner->e, "rid");
+        gdefssql_sb_kw(q->sb, " AND ");
+        col_is(q, one, "lang");
+        empty_param(q);
+        gdefssql_sb_kw(q->sb, ")");
+      }
+      gdefssql_sb_kw(q->sb, " AND ");'
+
+# A scalar's guard without IS NOT NULL: UNKNOWN for a record with no
+# creator, so that `not` hides it.
+plant membership-scalar-guard-unknown src/compile.c testConformance \
+  'ModelMembership.AColumnAgainstTheCreatorTheIdAndANumber' \
+  '  if (o.nullable) {
+    scalar(q, &o);
+    gdefssql_sb_kw(q->sb, " IS NOT NULL AND ");
+  }' \
+  ''
+
+# The guard of the where form in a path predicate: "no instance has a value"
+# where "some instance has none" is meant, which grants a record with no item
+# and hides one with a valueless item beside a value. The statement's text is
+# what this library's tests can see; an engine backend's suite runs it
+# (ModelNested.MembershipAlongAPathReadsEveryInstance).
+plantm path-guard-where-form testQuery \
+  'Compile.ANestedStatementIsOneTextWhateverThePage' \
+  src/compile.c \
+  '    Src at;
+    at_instance(&o, &at);
+    gdefssql_sb_kw(q->sb, "EXISTS (SELECT NULL FROM ");' \
+  '    Src at;
+    Src any = o;
+    Src has = o;
+    Src some;
+    any.empty = 0;
+    has.empty = 0;
+    at_instance(&any, &some);
+    at_instance(&has, &at);
+    gdefssql_sb_kw(q->sb, "(");
+    if (seek->outer_empty) {
+      gdefssql_sb_kw(q->sb, "NOT EXISTS (SELECT NULL FROM ");
+      q->path->from(q, &some);
+      gdefssql_sb_kw(q->sb, " WHERE ");
+      scalar(q, &some);
+      gdefssql_sb_kw(q->sb, " IS NOT NULL");
+      exists_close(q);
+      gdefssql_sb_kw(q->sb, " OR ");
+    }
+    gdefssql_sb_kw(q->sb, "EXISTS (SELECT NULL FROM ");' \
+  src/compile.c \
+  '    empty_param(q);
+    exists_close(q);
+    return;
+  }
+  if (o.kind == SRC_FIELD) {' \
+  '    empty_param(q);
+    exists_close(q);
+    gdefssql_sb_kw(q->sb, ")");
+    return;
+  }
+  if (o.kind == SRC_FIELD) {'
+
+# A REVERSE that does not ask its target's condition on the field it is
+# reached by, on either way in.
+plantm reverse-ignores-condition testQuery \
+  'Compile.ANestedStatementIsOneTextWhateverThePage' \
+  src/nested.c \
+  '    and_visible(c, &in->s[k], &c->nq->nodes[node].targets[k], at);' \
+  '    (void)at;' \
+  src/nested.c \
+  '      and_visible(c, &in->s[k], &n->targets[k], at);
+      join_close' \
+  '      (void)at;
+      join_close'
 
 # The stale-object plant. A plant's copy starts from the finished build, so the
 # edit has to be compiled into it; this one is made not to be (the object that

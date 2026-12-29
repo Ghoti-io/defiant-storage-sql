@@ -178,6 +178,39 @@ static void put(GDEFSSQL_Sb * b, const char * s, size_t n) {
   b->text[b->len] = '\0';
 }
 
+/* Swap the adjacent ranges [from, mid) and [mid, to) of an array of
+ * @p size-byte elements, using @p alloc for the copy. */
+static int rotate(const GDEFSTOR_Allocator * alloc, void * array, size_t size,
+    size_t from, size_t mid, size_t to) {
+  uint8_t * base = (uint8_t *)array;
+  uint8_t * copy;
+  if (from == mid || mid == to) {
+    return 1;
+  }
+  copy = (uint8_t *)gcu_allocator_malloc(alloc, (mid - from) * size);
+  if (copy == NULL) {
+    return 0;
+  }
+  memcpy(copy, base + from * size, (mid - from) * size);
+  memmove(base + from * size, base + mid * size, (to - mid) * size);
+  memcpy(base + (from + to - mid) * size, copy, (mid - from) * size);
+  gcu_allocator_free(alloc, copy);
+  return 1;
+}
+
+void gdefssql_sb_rotate(GDEFSSQL_Sb * b, size_t from, size_t mid,
+    size_t bind_from, size_t bind_mid) {
+  if (b->rc != GDEFSTOR_OK) {
+    return;
+  }
+  if (!rotate(b->alloc, b->text, 1, from, mid, b->len) ||
+      (!b->d->placeholder_numbered &&
+          !rotate(b->alloc, b->binds, sizeof *b->binds, bind_from, bind_mid,
+              b->nbinds))) {
+    b->rc = GDEFSTOR_ERR_OOM;
+  }
+}
+
 void gdefssql_sb_kw(GDEFSSQL_Sb * b, const char * kw) {
   put(b, kw, strlen(kw));
 }
@@ -430,7 +463,11 @@ GDEFSSQL_Result gdefssql_dialect_check(const GDEFSSQL_Dialect * d) {
       (d->index_build != NULL && !inert(d->index_build)) ||
       (d->text_position != NULL &&
           !gdefssql_name_ok(d->text_position, d->max_identifier)) ||
-      (d->index_valid != NULL && d->index_drop == NULL)) {
+      (d->index_valid != NULL && d->index_drop == NULL) ||
+      (d->lateral_joins != 0 && d->lateral_joins != 1) ||
+      (d->exists_fence != NULL && !filled(d->exists_fence)) ||
+      (d->lateral_joins == 1 && d->exists_fence == NULL) ||
+      (d->max_joins != 0 && d->max_joins < 16)) {
     return GDEFSSQL_ERR_INVALID;
   }
   if (!d->ddl_transactional) {

@@ -207,6 +207,20 @@ typedef struct GDEFSSQL_Dialect {
    * folded texts only (gdefstor_text_fold()), so it must compare code points
    * and fold nothing itself. NULL: `instr` (SQLite). */
   const char * text_position;
+  /**
+   * How a join whose left side drives is written. 0: `CROSS JOIN t a ON c`,
+   * which SQLite never reorders. 1: `CROSS JOIN LATERAL (SELECT * FROM t a
+   * WHERE c OFFSET 0) a`, for an engine that reorders any plain join; it
+   * needs exists_fence.
+   */
+  int lateral_joins;
+  /**
+   * Written at the end of every correlated EXISTS (" OFFSET 0", which keeps
+   * PostgreSQL from turning one into a join), or NULL for none.
+   */
+  const char * exists_fence;
+  /** The most tables one SELECT may join, or 0 for no limit. */
+  size_t max_joins;
 } GDEFSSQL_Dialect;
 
 /**

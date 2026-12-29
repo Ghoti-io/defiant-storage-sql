@@ -49,61 +49,22 @@
  * ALL of one select per L and one for the source, each testing its own column
  * and refusing the rows an earlier language hides; a value (a sort key, a
  * field compared with a field) is a COALESCE over one left join per L.
+ *
+ * Inside an EXISTS the inner entity's **flat** fields (single, in the root
+ * group, not per-language, not personal, and not translatable or read with
+ * SOURCE) are columns of one row r, read from there: a comparison is a
+ * two-valued expression on r.vK, and r's columns can be sought. An EXISTS
+ * that ties such a column to the outer entity by equality is driven from the
+ * outer value, and the empty-value cases EMPTY_IF_NONE adds are a second
+ * EXISTS; see exists() for the argument.
  */
 
 #include <ghoti.io/defiant-storage-sql/macros.h>
-#include "sql_internal.h"
+#include "compile_internal.h"
 
 #include <ghoti.io/cutil/allocator.h>
 #include <stdio.h>
 #include <string.h>
-
-typedef struct Scope {
-  const GDEFSTOR_Type * type;
-  uint32_t tno;
-  char e[GDEFSSQL_NAME_CAP]; /* the entity table's alias */
-  char n[GDEFSSQL_NAME_CAP]; /* the newest state's alias */
-} Scope;
-
-typedef struct Qc {
-  const GDEFSSQL_Dialect * d;
-  const GDEFSTOR_ModelPlan * plan;
-  const uint32_t * tnos;
-  size_t ntnos;
-  GDEFSSQL_Sb * sb;
-  unsigned alias;
-  size_t exists_at;
-  GDEFSTOR_Result rc;
-} Qc;
-
-enum { SRC_FIELD = 1, SRC_SCALAR, SRC_VALUES };
-
-typedef struct Src {
-  int kind;
-  int type;  /* the class: a GDEFSTOR_FieldType, or 0 for an empty list */
-  int scale; /* DECIMAL: the field's, or -1 for constants */
-  /* FIELD */
-  const Scope * owner;
-  uint32_t grp;
-  uint32_t col;
-  int localized; /* in a per-language list: the rows of its language */
-  int trans;     /* translatable: a translation, or the source's value */
-  size_t nlang;  /* the languages of the query it consults; SOURCE: none */
-  size_t items_of; /* localized: the field whose items are in grp */
-  size_t list;     /* localized: the outermost per-language field over it */
-  int empty; /* EMPTY_IF_NONE: no value reads as the empty text */
-  /* SCALAR */
-  const char * alias;
-  const char * column;
-  int nullable;
-  const Scope * who; /* META REVISION_WHO of this scope's entity */
-  /* VALUES */
-  const GDEFSTOR_Value * values;
-  size_t nvalues;
-  /* A text predicate's operand: a FIELD reads the folded columns, VALUES are
-   * folded before they are bound. */
-  int folded;
-} Src;
 
 static void refuse(Qc * q, GDEFSTOR_Result rc) {
   if (q->rc == GDEFSTOR_OK) {
@@ -179,6 +140,7 @@ static void field_source(Qc * q, const Scope * owner, size_t at,
   out->owner = owner;
   out->type = f->type;
   out->scale = f->scale;
+  out->multiple = multiple;
   out->grp = multiple ? f->group : f->in_group;
   out->col = multiple ? 0 : f->column;
   out->nlang = nlang;
@@ -207,6 +169,13 @@ static void resolve(Qc * q, const GDEFSTOR_QueryOperand * o,
   int is_outer = (o->flags & GDEFSTOR_QUERY_OUTER) != 0;
   const Scope * s = is_outer ? outer : here;
   memset(out, 0, sizeof *out);
+  /* A path predicate's operands name instances, and so does an OUTER one
+   * in an EXISTS of it. */
+  if (q->path != NULL && o->kind != GDEFSTOR_QUERY_VALUES &&
+      (here == NULL || is_outer)) {
+    q->path->resolve(q, o, out);
+    return;
+  }
   if ((o->flags & ~(GDEFSTOR_QUERY_OUTER | GDEFSTOR_QUERY_EMPTY_IF_NONE |
            GDEFSTOR_QUERY_AS_TEXT | GDEFSTOR_QUERY_SOURCE)) != 0 ||
       (is_outer && outer == NULL) ||
@@ -428,14 +397,6 @@ static void field_col(Qc * q, const char * alias, const Src * f) {
 
 /* ---- the rows the order shows --------------------------------------------- */
 
-/* The aliases of one item of a field: its row, a translation join per
- * language, and the row whose parent holds the item's per-language list. */
-typedef struct Item {
-  char a[GDEFSSQL_NAME_CAP];
-  char tr[GDEFSTOR_QUERY_MAX_LANGUAGES][GDEFSSQL_NAME_CAP];
-  char top[GDEFSSQL_NAME_CAP];
-} Item;
-
 static void col_is(Qc * q, const char * alias, const char * col) {
   gdefssql_sb_col(q->sb, alias, col);
   gdefssql_sb_kw(q->sb, " = ");
@@ -542,6 +503,15 @@ static void climb(Qc * q, const Src * f, Item * it) {
   }
 }
 
+/* The end of a correlated EXISTS, with the dialect's fence against its
+ * being turned into a join. */
+static void exists_close(Qc * q) {
+  if (q->d->exists_fence != NULL) {
+    gdefssql_sb_kw(q->sb, q->d->exists_fence);
+  }
+  gdefssql_sb_kw(q->sb, ")");
+}
+
 /* EXISTS a row of the list's holder, in the languages @p from to @p to (or,
  * when @p from is @p to, in any consulted of the first @p to), that marks a
  * list. */
@@ -575,7 +545,8 @@ static void marks(Qc * q, const Src * f, const Item * it, const char * ent,
   gdefssql_sb_kw(q->sb, " AND ");
   gdefssql_name_column(col, list.marker, 0);
   gdefssql_sb_col(q->sb, m, col);
-  gdefssql_sb_kw(q->sb, " IS NOT NULL)");
+  gdefssql_sb_kw(q->sb, " IS NOT NULL");
+  exists_close(q);
 }
 
 /* NOT EXISTS a translation of item @p it with a value, in the languages
@@ -602,7 +573,8 @@ static void unhidden(Qc * q, const Src * f, const Item * it,
   same_col(q, p, it->a, "item");
   gdefssql_sb_kw(q->sb, " AND ");
   field_col(q, p, f);
-  gdefssql_sb_kw(q->sb, " IS NOT NULL)");
+  gdefssql_sb_kw(q->sb, " IS NOT NULL");
+  exists_close(q);
 }
 
 /* How many places a field's rows can come from: each language, then the
@@ -722,6 +694,10 @@ static void value_of(Qc * q, const Src * f, const Item * it) {
 }
 
 static void scalar(Qc * q, const Src * s) {
+  if (s->at != NULL) {
+    q->path->value(q, s);
+    return;
+  }
   if (s->who != NULL) {
     /* (SELECT NULLIF(r.who, '') FROM tN_r r WHERE r.rid = e.rid AND r.rev =
      * e.rev): the newest revision's author, none for the system's or for no
@@ -755,7 +731,13 @@ static void scalar(Qc * q, const Src * s) {
 /* One side of a comparison, as an expression: the field's column under
  * @p alias, a scalar, or (VALUES) value @p k. */
 static void side(Qc * q, const Src * s, const char * alias, size_t k) {
-  if (s->kind == SRC_FIELD) {
+  if (s->kind == SRC_FIELD && s->coalesced) {
+    gdefssql_sb_kw(q->sb, "COALESCE(");
+    field_col(q, alias, s);
+    gdefssql_sb_kw(q->sb, ", ");
+    empty_param(q);
+    gdefssql_sb_kw(q->sb, ")");
+  } else if (s->kind == SRC_FIELD) {
     field_col(q, alias, s);
   } else if (s->kind == SRC_SCALAR) {
     scalar(q, s);
@@ -801,6 +783,22 @@ static void relate(Qc * q, int op, const Src * l, const Src * r,
   side(q, r, alias, k);
 }
 
+/* `l op r` of values @p from to @p to of the VALUES side, joined by OR in a
+ * balanced tree: an engine bounds an expression's depth. */
+static void relate_any(Qc * q, int op, const Src * l, const Src * r,
+    const char * alias, size_t from, size_t to) {
+  size_t mid = from + (to - from + 1) / 2;
+  if (to - from == 1) {
+    relate(q, op, l, r, alias, from);
+    return;
+  }
+  gdefssql_sb_kw(q->sb, "(");
+  relate_any(q, op, l, r, alias, from, mid);
+  gdefssql_sb_kw(q->sb, " OR ");
+  relate_any(q, op, l, r, alias, mid, to);
+  gdefssql_sb_kw(q->sb, ")");
+}
+
 /* `l op r` for every value of the one VALUES side, joined by OR; `x IN (?,
  * ...)` for equality against several. @p alias is the FIELD side's alias. */
 static void against_values(Qc * q, int op, const Src * l, const Src * r,
@@ -818,12 +816,13 @@ static void against_values(Qc * q, int op, const Src * l, const Src * r,
     gdefssql_sb_kw(q->sb, ")");
     return;
   }
-  gdefssql_sb_kw(q->sb, "(");
-  for (i = 0; i < vals->nvalues; i++) {
-    gdefssql_sb_kw(q->sb, i == 0 ? "" : " OR ");
-    relate(q, op, l, r, alias, i);
+  if (vals->nvalues == 1) {
+    gdefssql_sb_kw(q->sb, "(");
+    relate(q, op, l, r, alias, 0);
+    gdefssql_sb_kw(q->sb, ")");
+    return;
   }
-  gdefssql_sb_kw(q->sb, ")");
+  relate_any(q, op, l, r, alias, 0, vals->nvalues);
 }
 
 /* What one item of a field must satisfy: @p op between @p l and @p r, or
@@ -941,7 +940,7 @@ static void field_field(Qc * q, int op, const Src * l, const Src * r) {
     gdefssql_sb_kw(q->sb, sql_op(op));
     value_of(q, r, &b);
   }
-  gdefssql_sb_kw(q->sb, ")");
+  exists_close(q);
 }
 
 /* Scalars and constants: a guarded expression. */
@@ -999,6 +998,138 @@ static int is_empty_text(const GDEFSTOR_Value * v) {
 }
 
 static void compare_plain(Qc * q, int op, const Src * l, const Src * r);
+
+/* ---- comparisons over the flat row ---------------------------------------- */
+
+/* Whether @p s is a flat field of the entity of @p scope: one column of its
+ * one root row. */
+static int is_flat(const Src * s, const Scope * scope) {
+  return scope != NULL && s->kind == SRC_FIELD && s->owner == scope &&
+         !s->multiple && s->grp == 0 && !s->localized &&
+         (!s->trans || s->nlang == 0);
+}
+
+/* Whether a comparison of @p l and @p r is written on the flat row: one side
+ * is flat, and the other is not a field of the same entity kept elsewhere. */
+static int flat_pair(const Src * l, const Src * r, const Scope * scope) {
+  int fl = is_flat(l, scope);
+  int fr = is_flat(r, scope);
+  const Src * other = fl ? r : l;
+  return (fl || fr) && ((fl && fr) || other->kind != SRC_FIELD ||
+                           other->owner != scope);
+}
+
+/* `s.col IS NOT NULL AND `, or a nullable scalar's: what makes the
+ * comparison that follows two-valued. */
+static void valid(Qc * q, const Src * s) {
+  if (s->kind == SRC_FIELD && !s->coalesced) {
+    field_col(q, q->row, s);
+    gdefssql_sb_kw(q->sb, " IS NOT NULL AND ");
+  } else if (s->kind == SRC_SCALAR && s->nullable) {
+    scalar(q, s);
+    gdefssql_sb_kw(q->sb, " IS NOT NULL AND ");
+  }
+}
+
+/* A flat column against a field of the outer entity: some pair of the
+ * column's value and a value the outer field shows, or, where the outer
+ * field is flagged and shows none, the empty text. */
+static void flat_items(Qc * q, int op, const Src * f, const Src * o,
+    int f_left) {
+  Item it;
+  char t[GDEFSSQL_NAME_CAP];
+  gdefssql_sb_kw(q->sb, "(");
+  valid(q, f);
+  gdefssql_sb_kw(q->sb, "(EXISTS (SELECT NULL FROM ");
+  next_alias(q, it.a);
+  gdefssql_name_table(t, o->owner->tno, GDEFSSQL_ROLE_CURRENT, o->grp);
+  gdefssql_sb_table(q->sb, t);
+  gdefssql_sb_kw(q->sb, " ");
+  gdefssql_sb_ident(q->sb, it.a);
+  item_joins(q, o, &it);
+  gdefssql_sb_kw(q->sb, " WHERE ");
+  col_is(q, it.a, "ent");
+  gdefssql_sb_col(q->sb, o->owner->e, "rid");
+  gdefssql_sb_kw(q->sb, " AND ");
+  in_rows(q, o, &it);
+  gdefssql_sb_kw(q->sb, " AND ");
+  if (text_op(op)) {
+    position_open(q);
+  }
+  if (f_left) {
+    side(q, f, q->row, 0);
+  } else {
+    value_of(q, o, &it);
+  }
+  gdefssql_sb_kw(q->sb, text_op(op) ? ", " : sql_op(op));
+  if (f_left) {
+    value_of(q, o, &it);
+  } else {
+    side(q, f, q->row, 0);
+  }
+  if (text_op(op)) {
+    position_close(q, op);
+  }
+  exists_close(q);
+  if (o->empty) {
+    Src e;
+    GDEFSTOR_Value v;
+    memset(&e, 0, sizeof e);
+    memset(&v, 0, sizeof v);
+    v.type = o->type;
+    v.bytes = (const uint8_t *)"";
+    e.kind = SRC_VALUES;
+    e.type = o->type;
+    e.values = &v;
+    e.nvalues = 1;
+    e.folded = o->folded;
+    gdefssql_sb_kw(q->sb, " OR (");
+    field_none(q, o);
+    gdefssql_sb_kw(q->sb, " AND ");
+    relate(q, op, f_left ? f : &e, f_left ? &e : f, q->row, 0);
+    gdefssql_sb_kw(q->sb, ")");
+  }
+  gdefssql_sb_kw(q->sb, "))");
+}
+
+/* A comparison written on the flat row, if it is one: some pair of the two
+ * sides' sets, a flat side's set being its value, or the empty text when it
+ * has none and is flagged, or nothing. Returns 0 if neither side is read
+ * from the row. */
+static int flat_compare(Qc * q, int op, const Src * l, const Src * r) {
+  Src a;
+  Src b;
+  if (!flat_pair(l, r, q->row_of)) {
+    return 0;
+  }
+  if ((l->kind == SRC_VALUES && l->nvalues == 0) ||
+      (r->kind == SRC_VALUES && r->nvalues == 0)) {
+    truth(q, 0);
+    return 1;
+  }
+  a = *l;
+  b = *r;
+  a.coalesced = is_flat(l, q->row_of) && l->empty;
+  b.coalesced = is_flat(r, q->row_of) && r->empty;
+  if (a.kind == SRC_FIELD && !is_flat(&a, q->row_of)) {
+    flat_items(q, op, &b, &a, 0);
+    return 1;
+  }
+  if (b.kind == SRC_FIELD && !is_flat(&b, q->row_of)) {
+    flat_items(q, op, &a, &b, 1);
+    return 1;
+  }
+  gdefssql_sb_kw(q->sb, "(");
+  valid(q, &a);
+  valid(q, &b);
+  if (a.kind == SRC_VALUES || b.kind == SRC_VALUES) {
+    against_values(q, op, &a, &b, q->row);
+  } else {
+    relate(q, op, &a, &b, q->row, 0);
+  }
+  gdefssql_sb_kw(q->sb, ")");
+  return 1;
+}
 
 /*
  * Equality where a side is a field flagged EMPTY_IF_NONE: that field's set is
@@ -1062,7 +1193,45 @@ static void compare_empty(Qc * q, const Src * l, const Src * r) {
   gdefssql_sb_kw(q->sb, ")");
 }
 
+/* An operand of instances as the one value at one of them. */
+static void at_instance(const Src * p, Src * out) {
+  *out = *p;
+  out->kind = SRC_SCALAR;
+  out->nullable = !p->empty;
+}
+
+static void compare_text(Qc * q, int op, const Src * l, const Src * r);
+static void compare(Qc * q, int op, const Src * l, const Src * r);
+
+/* A comparison with a side that reads instances: some instance's value
+ * stands in the relation. Returns 0 if neither side does. */
+static int through_path(Qc * q, int op, const Src * l, const Src * r) {
+  const Src * p =
+      l->kind == SRC_PATH ? l : (r->kind == SRC_PATH ? r : NULL);
+  Src at;
+  if (p == NULL) {
+    return 0;
+  }
+  at_instance(p, &at);
+  gdefssql_sb_kw(q->sb, "EXISTS (SELECT NULL FROM ");
+  q->path->from(q, &at);
+  gdefssql_sb_kw(q->sb, " WHERE ");
+  if (text_op(op)) {
+    compare_text(q, op, p == l ? &at : l, p == l ? r : &at);
+  } else {
+    compare(q, op, p == l ? &at : l, p == l ? r : &at);
+  }
+  exists_close(q);
+  return 1;
+}
+
 static void compare(Qc * q, int op, const Src * l, const Src * r) {
+  if (through_path(q, op, l, r)) {
+    return;
+  }
+  if (flat_compare(q, op, l, r)) {
+    return;
+  }
   if (op == GDEFSTOR_QUERY_EQ &&
       ((l->kind == SRC_FIELD && l->empty) || (r->kind == SRC_FIELD && r->empty))) {
     compare_empty(q, l, r);
@@ -1101,9 +1270,28 @@ static int constants_hold(Qc * q, int op, const GDEFSTOR_Value * l,
  * haystack with no value holds a needle that is empty; a needle with no value
  * is held by every haystack there is.
  */
+/* `x = ''`, of a scalar. */
+static void scalar_is_empty(Qc * q, const Src * x) {
+  gdefssql_sb_kw(q->sb, "(");
+  if (x->nullable) {
+    scalar(q, x);
+    gdefssql_sb_kw(q->sb, " IS NOT NULL AND ");
+  }
+  scalar(q, x);
+  gdefssql_sb_kw(q->sb, " = ");
+  empty_param(q);
+  gdefssql_sb_kw(q->sb, ")");
+}
+
 static void compare_text(Qc * q, int op, const Src * l, const Src * r) {
   int l_reads_empty = l->kind == SRC_FIELD && l->empty;
   int r_reads_empty = r->kind == SRC_FIELD && r->empty;
+  if (through_path(q, op, l, r)) {
+    return;
+  }
+  if (flat_compare(q, op, l, r)) {
+    return;
+  }
   if (!l_reads_empty && !r_reads_empty) {
     compare_plain(q, op, l, r);
     return;
@@ -1126,7 +1314,11 @@ static void compare_text(Qc * q, int op, const Src * l, const Src * r) {
       gdefssql_sb_kw(q->sb, " OR (");
       field_none(q, l);
       gdefssql_sb_kw(q->sb, " AND ");
-      field_has_empty(q, r);
+      if (r->kind == SRC_SCALAR) {
+        scalar_is_empty(q, r);
+      } else {
+        field_has_empty(q, r);
+      }
       gdefssql_sb_kw(q->sb, ")");
     }
   }
@@ -1139,6 +1331,14 @@ static void compare_text(Qc * q, int op, const Src * l, const Src * r) {
       field_none(q, r);
       gdefssql_sb_kw(q->sb, " AND NOT ");
       field_none(q, l);
+      gdefssql_sb_kw(q->sb, ")");
+    } else if (l->kind == SRC_SCALAR) {
+      gdefssql_sb_kw(q->sb, " OR (");
+      if (l->nullable) {
+        scalar(q, l);
+        gdefssql_sb_kw(q->sb, " IS NOT NULL AND ");
+      }
+      field_none(q, r);
       gdefssql_sb_kw(q->sb, ")");
     }
   }
@@ -1183,7 +1383,7 @@ static void compare_plain(Qc * q, int op, const Src * l, const Src * r) {
  * AND c.vfrom = b.vfrom AND c.lang = b.lang [its entity, its climb] WHERE
  * <c shown from place @p k> AND b.fld = ? AND b.mac = ?. */
 static void blind_branch(Qc * q, const Src * f, uint32_t fld,
-    const GDEFSSQL_Datum * mac, size_t k) {
+    const GDEFSSQL_Datum * mac, size_t k, const char * only) {
   Item it;
   char a[GDEFSSQL_NAME_CAP];
   char x[GDEFSSQL_NAME_CAP];
@@ -1220,6 +1420,10 @@ static void blind_branch(Qc * q, const Src * f, uint32_t fld,
   }
   gdefssql_sb_kw(q->sb, " WHERE ");
   arm(q, f, &it, x, k);
+  if (only != NULL) {
+    gdefssql_sb_kw(q->sb, " AND ");
+    same_col(q, it.a, only, "item");
+  }
   gdefssql_sb_kw(q->sb, " AND ");
   col_is(q, a, "fld");
   gdefssql_sb_int(q->sb, fld);
@@ -1232,7 +1436,8 @@ static void blind_branch(Qc * q, const Src * f, uint32_t fld,
  * version holds a value shown (a select for each place it can be, as a
  * value's). The join on vfrom is what keeps an older version's MAC from
  * matching; the (fld, mac) index drives it. Two-valued: keys IN keys. */
-static void blind_in(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here) {
+static void blind_in(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
+    const char * only) {
   const GDEFSTOR_QueryOperand * l = &n->left;
   const GDEFSTOR_QueryOperand * r = &n->right;
   GDEFSTOR_FieldInfo f;
@@ -1267,7 +1472,7 @@ static void blind_in(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here) {
   gdefssql_sb_kw(q->sb, " IN (");
   for (k = 0; k < arms(&src) && !failed(q); k++) {
     gdefssql_sb_kw(q->sb, k == 0 ? "" : " UNION ALL ");
-    blind_branch(q, &src, f.id, &mac, k);
+    blind_branch(q, &src, f.id, &mac, k, only);
   }
   gdefssql_sb_kw(q->sb, "))");
 }
@@ -1277,12 +1482,452 @@ static void blind_in(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here) {
 static void node(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
     const Scope * outer, size_t depth);
 
+/* What the predicate of an EXISTS offers to seek by, over the conjuncts at
+ * its top. */
+typedef struct Seek {
+  /* The first equality of a flat column with an operand of the outer
+   * entity. */
+  const GDEFSTOR_QueryNode * tie;
+  /* The first two equalities of a flat column with non-empty constants. */
+  const GDEFSTOR_QueryNode * con[2];
+  int flat;  /* some comparison reads the flat row */
+  int nulls; /* a conjunct other than the tie is false on a NULL row */
+  /* The tie's operands: whether its column and the outer field are flagged
+   * EMPTY_IF_NONE. */
+  int inner_empty;
+  int outer_empty;
+  int outer_field;
+} Seek;
+
+enum {
+  ARM_TIE = 1, /* driven from the outer value */
+  ARM_EMPTY,   /* the empty-value cases the tie has */
+  ARM_ONE      /* no tie */
+};
+
+static int comparison(int op) {
+  return op == GDEFSTOR_QUERY_EQ || op == GDEFSTOR_QUERY_NE ||
+         op == GDEFSTOR_QUERY_IN || op == GDEFSTOR_QUERY_LT ||
+         op == GDEFSTOR_QUERY_LE || op == GDEFSTOR_QUERY_GT ||
+         op == GDEFSTOR_QUERY_GE || text_op(op);
+}
+
+/* The two operands of comparison @p n, if both resolve and are of one
+ * class. A node that does not is refused where it is written. */
+static int operands(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
+    const Scope * outer, Src * l, Src * r) {
+  if (n->child_count != 0 || !comparison(n->op)) {
+    return 0;
+  }
+  resolve(q, &n->left, here, outer, l);
+  if (!failed(q)) {
+    resolve(q, &n->right, here, outer, r);
+  }
+  return !failed(q) && same_class(l, r);
+}
+
+static void survey(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * inner,
+    const Scope * outer, int top, size_t depth, Seek * out) {
+  size_t i;
+  Src l;
+  Src r;
+  const Src * f;
+  const Src * o;
+  if (n == NULL || depth > GDEFSTOR_QUERY_MAX_DEPTH || failed(q)) {
+    return;
+  }
+  if (n->op == GDEFSTOR_QUERY_AND || n->op == GDEFSTOR_QUERY_OR ||
+      n->op == GDEFSTOR_QUERY_NOT) {
+    top = top && n->op == GDEFSTOR_QUERY_AND;
+    for (i = 0; n->children != NULL && i < n->child_count; i++) {
+      survey(q, n->children[i], inner, outer, top, depth + 1, out);
+    }
+    return;
+  }
+  if (!operands(q, n, inner, outer, &l, &r) || !flat_pair(&l, &r, inner)) {
+    return;
+  }
+  out->flat = 1;
+  if (!top || n->op == GDEFSTOR_QUERY_NE) {
+    return;
+  }
+  f = is_flat(&l, inner) ? &l : &r;
+  o = f == &l ? &r : &l;
+  if ((n->op == GDEFSTOR_QUERY_EQ || n->op == GDEFSTOR_QUERY_IN) &&
+      !is_flat(o, inner)) {
+    const GDEFSTOR_QueryOperand * other = f == &l ? &n->right : &n->left;
+    if ((other->flags & GDEFSTOR_QUERY_OUTER) != 0 &&
+        (other->kind == GDEFSTOR_QUERY_FIELD ||
+            other->kind == GDEFSTOR_QUERY_ENTITY ||
+            (other->kind == GDEFSTOR_QUERY_META &&
+                (other->meta == GDEFSTOR_META_CREATOR ||
+                    other->meta == GDEFSTOR_META_REVISION_WHO)))) {
+      if (out->tie == NULL) {
+        out->tie = n;
+        out->inner_empty = f->empty;
+        out->outer_empty =
+            (o->kind == SRC_FIELD || o->kind == SRC_PATH) && o->empty;
+        out->outer_field = o->kind == SRC_FIELD || o->kind == SRC_PATH;
+        return;
+      }
+    } else if (o->kind == SRC_VALUES && o->nvalues > 0) {
+      for (i = 0; i < o->nvalues && !is_empty_text(&o->values[i]); i++) {
+      }
+      if (i == o->nvalues) {
+        if (out->con[0] == NULL) {
+          out->con[0] = n;
+        } else if (out->con[1] == NULL) {
+          out->con[1] = n;
+        }
+        out->nulls = 1;
+        return;
+      }
+    }
+  }
+  /* An unflagged column that is NULL makes its comparison false. */
+  if (!f->empty || (is_flat(o, inner) && !o->empty)) {
+    out->nulls = 1;
+  }
+}
+
+/* The join of @p table as @p alias, the FROM list before it driving: the
+ * condition follows, then driven_close(). */
+static void driven_open(Qc * q, const char * table, const char * alias) {
+  if (q->d->lateral_joins) {
+    gdefssql_sb_kw(q->sb, " CROSS JOIN LATERAL (SELECT * FROM ");
+  } else {
+    gdefssql_sb_kw(q->sb, " CROSS JOIN ");
+  }
+  gdefssql_sb_table(q->sb, table);
+  gdefssql_sb_kw(q->sb, " ");
+  gdefssql_sb_ident(q->sb, alias);
+  gdefssql_sb_kw(q->sb, q->d->lateral_joins ? " WHERE " : " ON ");
+}
+
+static void driven_close(Qc * q, const char * alias) {
+  if (q->d->lateral_joins) {
+    exists_close(q);
+    gdefssql_sb_kw(q->sb, " ");
+    gdefssql_sb_ident(q->sb, alias);
+  }
+}
+
+/* The inner entity's tables, driven by its flat row. */
+static void driven_entity(Qc * q, const Scope * inner) {
+  char t[GDEFSSQL_NAME_CAP];
+  gdefssql_name_table(t, inner->tno, GDEFSSQL_ROLE_ENTITY, 0);
+  driven_open(q, t, inner->e);
+  col_is(q, inner->e, "rid");
+  gdefssql_sb_col(q->sb, q->row, "ent");
+  driven_close(q, inner->e);
+  gdefssql_name_table(t, inner->tno, GDEFSSQL_ROLE_NOW, 0);
+  driven_open(q, t, inner->n);
+  col_is(q, inner->n, "rid");
+  gdefssql_sb_col(q->sb, inner->e, "rid");
+  driven_close(q, inner->n);
+}
+
+/* One arm of an EXISTS as it is being written. */
+typedef struct Arm {
+  const Seek * seek;
+  int mode;
+  const GDEFSTOR_QueryNode * driver; /* the constant left plain, or NULL */
+  int driven; /* some leaf is the driver: every other one is fenced */
+} Arm;
+
+/* The flat column of the comparison @p n and its other side. */
+static void split(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * inner,
+    const Scope * outer, Src * f, Src * o) {
+  Src l;
+  Src r;
+  if (!operands(q, n, inner, outer, &l, &r)) {
+    refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
+    memset(f, 0, sizeof *f);
+    memset(o, 0, sizeof *o);
+    return;
+  }
+  *f = is_flat(&l, inner) ? l : r;
+  *o = is_flat(&l, inner) ? r : l;
+}
+
+/* The tie in the arm that drives from the outer value: `r.v = x` for a
+ * scalar; a field's is in the join of r already. */
+static void tie_plain(Qc * q, const Arm * a, const Scope * inner,
+    const Scope * outer) {
+  Src f;
+  Src o;
+  split(q, a->seek->tie, inner, outer, &f, &o);
+  if (failed(q) || o.kind == SRC_FIELD || o.kind == SRC_PATH) {
+    truth(q, 1);
+    return;
+  }
+  field_col(q, q->row, &f);
+  gdefssql_sb_kw(q->sb, " = ");
+  scalar(q, &o);
+}
+
+/* The tie in the other arm: the column is the empty text, or reads as it. */
+static void tie_empty(Qc * q, const Arm * a, const Scope * inner,
+    const Scope * outer) {
+  Src f;
+  Src o;
+  split(q, a->seek->tie, inner, outer, &f, &o);
+  if (failed(q)) {
+    return;
+  }
+  gdefssql_sb_kw(q->sb, "(");
+  field_col(q, q->row, &f);
+  gdefssql_sb_kw(q->sb, " = ");
+  empty_param(q);
+  if (a->seek->inner_empty) {
+    gdefssql_sb_kw(q->sb, " OR ");
+    field_col(q, q->row, &f);
+    gdefssql_sb_kw(q->sb, " IS NULL");
+  }
+  gdefssql_sb_kw(q->sb, ")");
+}
+
+/* A constant driver: `r.v = ?` or `r.v IN (?, ...)`, which may be UNKNOWN
+ * and here, a conjunct, is then as good as false. */
+static void constant_plain(Qc * q, const Arm * a, const Scope * inner,
+    const Scope * outer) {
+  Src f;
+  Src o;
+  split(q, a->driver, inner, outer, &f, &o);
+  if (!failed(q)) {
+    against_values(q, GDEFSTOR_QUERY_EQ, &f, &o, q->row);
+  }
+}
+
+/* The conjuncts of one arm, in a balanced tree: the driver plain, and every
+ * other leaf (where there is a driver) behind a CASE no planner looks into,
+ * so that the driver is what is sought. */
+static void conjunct(Qc * q, const Arm * a, const GDEFSTOR_QueryNode * n,
+    const Scope * inner, const Scope * outer, size_t depth);
+
+static void conjuncts(Qc * q, const Arm * a, const GDEFSTOR_QueryNode * n,
+    size_t from, size_t to, const Scope * inner, const Scope * outer,
+    size_t depth) {
+  size_t mid = from + (to - from + 1) / 2;
+  if (to - from == 1) {
+    conjunct(q, a, n->children[from], inner, outer, depth + 1);
+    return;
+  }
+  gdefssql_sb_kw(q->sb, "(");
+  conjuncts(q, a, n, from, mid, inner, outer, depth);
+  gdefssql_sb_kw(q->sb, " AND ");
+  conjuncts(q, a, n, mid, to, inner, outer, depth);
+  gdefssql_sb_kw(q->sb, ")");
+}
+
+static void conjunct(Qc * q, const Arm * a, const GDEFSTOR_QueryNode * n,
+    const Scope * inner, const Scope * outer, size_t depth) {
+  if (failed(q)) {
+    return;
+  }
+  if (n != NULL && depth <= GDEFSTOR_QUERY_MAX_DEPTH &&
+      n->op == GDEFSTOR_QUERY_AND && n->child_count > 0 &&
+      n->children != NULL) {
+    conjuncts(q, a, n, 0, n->child_count, inner, outer, depth);
+    return;
+  }
+  if (n != NULL && a->mode == ARM_TIE && n == a->seek->tie) {
+    tie_plain(q, a, inner, outer);
+    return;
+  }
+  if (n != NULL && n == a->driver) {
+    constant_plain(q, a, inner, outer);
+    return;
+  }
+  if (a->driven) {
+    gdefssql_sb_kw(q->sb, "CASE WHEN ");
+  }
+  if (n != NULL && a->mode == ARM_EMPTY && n == a->seek->tie) {
+    tie_empty(q, a, inner, outer);
+  } else {
+    node(q, n, inner, outer, depth);
+  }
+  if (a->driven) {
+    gdefssql_sb_kw(q->sb,
+        " THEN (NULL IS NULL) ELSE (NULL IS NOT NULL) END");
+  }
+}
+
+/* One EXISTS over the inner type, its flat fields read from one row. */
+static void seek_arm(Qc * q, const Seek * seek, int mode,
+    const GDEFSTOR_QueryNode * child, const Scope * base,
+    const Scope * outer, size_t depth) {
+  Scope inner = *base;
+  char row[GDEFSSQL_NAME_CAP];
+  char t[GDEFSSQL_NAME_CAP];
+  Src f;
+  Src o;
+  Item it;
+  Arm a;
+  int items = mode == ARM_TIE && seek->outer_field;
+  memset(&a, 0, sizeof a);
+  a.seek = seek;
+  a.mode = mode;
+  if (mode != ARM_TIE) {
+    /* The second constant equality where there are two (a relation's
+     * principal, after its name), else the first. */
+    a.driver = seek->con[1] != NULL ? seek->con[1] : seek->con[0];
+  }
+  a.driven = mode == ARM_TIE || a.driver != NULL;
+  next_alias(q, inner.e);
+  next_alias(q, inner.n);
+  next_alias(q, row);
+  q->row = row;
+  q->row_of = &inner;
+  gdefssql_name_table(t, inner.tno, GDEFSSQL_ROLE_CURRENT, 0);
+  gdefssql_sb_kw(q->sb, "EXISTS (SELECT NULL FROM ");
+  if (items) {
+    /* The outer field's items drive the inner row by its column. */
+    split(q, seek->tie, &inner, outer, &f, &o);
+    if (!failed(q) && o.kind == SRC_PATH) {
+      /* The instances drive the inner row by its column. */
+      Src at;
+      at_instance(&o, &at);
+      at.empty = 0;
+      at.nullable = 1;
+      q->path->from(q, &at);
+      driven_open(q, t, row);
+      field_col(q, row, &f);
+      gdefssql_sb_kw(q->sb, " = ");
+      scalar(q, &at);
+      gdefssql_sb_kw(q->sb, " AND ");
+      col_is(q, row, "lang");
+      empty_param(q);
+      driven_close(q, row);
+      driven_entity(q, &inner);
+      gdefssql_sb_kw(q->sb, " WHERE ");
+    } else if (!failed(q)) {
+      char items_table[GDEFSSQL_NAME_CAP];
+      next_alias(q, it.a);
+      gdefssql_name_table(items_table, o.owner->tno, GDEFSSQL_ROLE_CURRENT,
+          o.grp);
+      gdefssql_sb_table(q->sb, items_table);
+      gdefssql_sb_kw(q->sb, " ");
+      gdefssql_sb_ident(q->sb, it.a);
+      item_joins(q, &o, &it);
+      driven_open(q, t, row);
+      field_col(q, row, &f);
+      gdefssql_sb_kw(q->sb, " = ");
+      value_of(q, &o, &it);
+      gdefssql_sb_kw(q->sb, " AND ");
+      col_is(q, row, "lang");
+      empty_param(q);
+      driven_close(q, row);
+      driven_entity(q, &inner);
+      gdefssql_sb_kw(q->sb, " WHERE ");
+      col_is(q, it.a, "ent");
+      gdefssql_sb_col(q->sb, o.owner->e, "rid");
+      gdefssql_sb_kw(q->sb, " AND ");
+      in_rows(q, &o, &it);
+      gdefssql_sb_kw(q->sb, " AND ");
+    }
+  } else if (a.driven) {
+    gdefssql_sb_table(q->sb, t);
+    gdefssql_sb_kw(q->sb, " ");
+    gdefssql_sb_ident(q->sb, row);
+    driven_entity(q, &inner);
+    gdefssql_sb_kw(q->sb, " WHERE ");
+    col_is(q, row, "lang");
+    empty_param(q);
+    gdefssql_sb_kw(q->sb, " AND ");
+  } else {
+    /* An entity with no row has every column NULL: joined inner only where
+     * some conjunct is false on that. */
+    int nulls = seek->nulls ||
+                (mode == ARM_EMPTY && !seek->inner_empty);
+    scope_tables(q, &inner);
+    gdefssql_sb_kw(q->sb, nulls ? " JOIN " : " LEFT JOIN ");
+    gdefssql_sb_table(q->sb, t);
+    gdefssql_sb_kw(q->sb, " ");
+    gdefssql_sb_ident(q->sb, row);
+    gdefssql_sb_kw(q->sb, " ON ");
+    col_is(q, row, "ent");
+    gdefssql_sb_col(q->sb, inner.e, "rid");
+    gdefssql_sb_kw(q->sb, " AND ");
+    col_is(q, row, "lang");
+    empty_param(q);
+    gdefssql_sb_kw(q->sb, " WHERE ");
+  }
+  conjunct(q, &a, child, &inner, outer, depth + 1);
+  exists_close(q);
+  q->row = NULL;
+  q->row_of = NULL;
+}
+
+/* What lets the second arm match: the outer side has the empty text, or it is
+ * a flagged field with no value. Two-valued, so that a `not` over the whole
+ * is its complement: a scalar with no value is not the empty text. */
+static void empty_guard(Qc * q, const Seek * seek, const Scope * base,
+    const Scope * outer) {
+  Scope probe = *base;
+  Src f;
+  Src o;
+  split(q, seek->tie, &probe, outer, &f, &o);
+  if (failed(q)) {
+    return;
+  }
+  if (o.kind == SRC_PATH) {
+    /* The empty text is in T: some instance's value is it (or, flagged, has
+     * none). */
+    Src at;
+    at_instance(&o, &at);
+    gdefssql_sb_kw(q->sb, "EXISTS (SELECT NULL FROM ");
+    q->path->from(q, &at);
+    gdefssql_sb_kw(q->sb, " WHERE ");
+    scalar(q, &at);
+    gdefssql_sb_kw(q->sb, " = ");
+    empty_param(q);
+    exists_close(q);
+    return;
+  }
+  if (o.kind == SRC_FIELD) {
+    gdefssql_sb_kw(q->sb, "(");
+    if (seek->outer_empty) {
+      field_none(q, &o);
+      gdefssql_sb_kw(q->sb, " OR ");
+    }
+    field_has_empty(q, &o);
+    gdefssql_sb_kw(q->sb, ")");
+    return;
+  }
+  if (o.nullable) {
+    scalar(q, &o);
+    gdefssql_sb_kw(q->sb, " IS NOT NULL AND ");
+  }
+  scalar(q, &o);
+  gdefssql_sb_kw(q->sb, " = ");
+  empty_param(q);
+}
+
+/*
+ * EXISTS an entity of the inner type whose predicate holds. A predicate that
+ * reads no flat column is written as it stands.
+ *
+ * Otherwise the inner entity's flat columns come from one row r. Where a
+ * conjunct ties r.v to an outer operand x by equality, with S = {r.v} (or
+ * {''} where r.v is NULL and flagged, I) and T the outer values V (or {''}
+ * where V is empty and the outer field is flagged, O), the tie holds iff S
+ * and T meet: r.v is a value of V, or '' is in T and r.v is '' (or NULL
+ * under I). The first is the arm driven from x, sought on r.v; the second is
+ * `((V empty and O) or '' in V) and EXISTS(r.v = '' (or NULL under I) ...)`,
+ * needed only where I or O. The two arms are the EXISTS distributed over that
+ * `or`, the other conjuncts being the same in both.
+ */
+static void write_exists(Qc * q, const GDEFSTOR_QueryNode * n,
+    const Scope * base, const Scope * here, size_t depth);
+
 static void exists(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
     const Scope * outer, size_t depth) {
   Scope inner;
   const char * name = NULL;
   size_t name_len = 0;
-  if (outer != NULL || n->child_count != 1 || n->children == NULL ||
+  if (outer != NULL || q->in_exists || n->child_count != 1 ||
+      n->children == NULL ||
       n->children[0] == NULL || n->exists_type == NULL) {
     /* An EXISTS inside an EXISTS is outside the form. */
     refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
@@ -1302,18 +1947,67 @@ static void exists(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
   inner.type = q->plan->exists_types[q->exists_at];
   inner.tno = q->tnos[q->exists_at + 1];
   q->exists_at += 1;
-  next_alias(q, inner.e);
-  next_alias(q, inner.n);
-  gdefssql_sb_kw(q->sb, "EXISTS (SELECT NULL FROM ");
-  scope_tables(q, &inner);
-  gdefssql_sb_kw(q->sb, " WHERE ");
-  node(q, n->children[0], &inner, here, depth + 1);
+  q->in_exists = 1;
+  write_exists(q, n, &inner, here, depth);
+  q->in_exists = 0;
+}
+
+static void write_exists(Qc * q, const GDEFSTOR_QueryNode * n,
+    const Scope * base, const Scope * here, size_t depth) {
+  Scope inner = *base;
+  Scope probe;
+  Seek seek;
+  memset(&seek, 0, sizeof seek);
+  probe = inner;
+  survey(q, n->children[0], &probe, here, 1, depth + 1, &seek);
+  if (failed(q)) {
+    return;
+  }
+  if (!seek.flat) {
+    next_alias(q, inner.e);
+    next_alias(q, inner.n);
+    gdefssql_sb_kw(q->sb, "EXISTS (SELECT NULL FROM ");
+    scope_tables(q, &inner);
+    gdefssql_sb_kw(q->sb, " WHERE ");
+    node(q, n->children[0], &inner, here, depth + 1);
+    exists_close(q);
+    return;
+  }
+  if (seek.tie == NULL) {
+    seek_arm(q, &seek, ARM_ONE, n->children[0], &inner, here, depth);
+    return;
+  }
+  gdefssql_sb_kw(q->sb, "(");
+  seek_arm(q, &seek, ARM_TIE, n->children[0], &inner, here, depth);
+  if (seek.inner_empty || seek.outer_empty) {
+    gdefssql_sb_kw(q->sb, " OR (");
+    empty_guard(q, &seek, &inner, here);
+    gdefssql_sb_kw(q->sb, " AND ");
+    seek_arm(q, &seek, ARM_EMPTY, n->children[0], &inner, here, depth);
+    gdefssql_sb_kw(q->sb, ")");
+  }
+  gdefssql_sb_kw(q->sb, ")");
+}
+
+/* The children @p from to @p to of an and, or an or, as a balanced tree: an
+ * engine bounds an expression's depth, and a list is as long as its
+ * predicate. */
+static void junction(Qc * q, const GDEFSTOR_QueryNode * n, size_t from,
+    size_t to, const Scope * here, const Scope * outer, size_t depth) {
+  size_t mid = from + (to - from + 1) / 2;
+  if (to - from == 1) {
+    node(q, n->children[from], here, outer, depth + 1);
+    return;
+  }
+  gdefssql_sb_kw(q->sb, "(");
+  junction(q, n, from, mid, here, outer, depth);
+  gdefssql_sb_kw(q->sb, n->op == GDEFSTOR_QUERY_AND ? " AND " : " OR ");
+  junction(q, n, mid, to, here, outer, depth);
   gdefssql_sb_kw(q->sb, ")");
 }
 
 static void node(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
     const Scope * outer, size_t depth) {
-  size_t i;
   if (failed(q)) {
     return;
   }
@@ -1341,14 +2035,16 @@ static void node(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
       truth(q, n->op == GDEFSTOR_QUERY_AND);
       return;
     }
-    gdefssql_sb_kw(q->sb, "(");
-    for (i = 0; i < n->child_count; i++) {
-      if (i > 0) {
-        gdefssql_sb_kw(q->sb, n->op == GDEFSTOR_QUERY_AND ? " AND " : " OR ");
+    {
+      size_t count = n->child_count;
+      if (count == 1) {
+        gdefssql_sb_kw(q->sb, "(");
       }
-      node(q, n->children[i], here, outer, depth + 1);
+      junction(q, n, 0, count, here, outer, depth);
+      if (count == 1) {
+        gdefssql_sb_kw(q->sb, ")");
+      }
     }
-    gdefssql_sb_kw(q->sb, ")");
     return;
   case GDEFSTOR_QUERY_NOT:
     if (n->child_count != 1 || n->children == NULL) {
@@ -1363,7 +2059,20 @@ static void node(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
     exists(q, n, here, outer, depth);
     return;
   case GDEFSTOR_QUERY_BLIND:
-    blind_in(q, n, here);
+    if (q->path != NULL &&
+        (here == NULL || (n->left.flags & GDEFSTOR_QUERY_OUTER) != 0)) {
+      q->path->blind(q, n);
+      return;
+    }
+    blind_in(q, n, here, NULL);
+    return;
+  case GDEFSTOR_QUERY_MISSING:
+    if (q->path == NULL ||
+        (here != NULL && (n->left.flags & GDEFSTOR_QUERY_OUTER) == 0)) {
+      refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
+      return;
+    }
+    q->path->missing(q, n);
     return;
   case GDEFSTOR_QUERY_EQ:
   case GDEFSTOR_QUERY_NE:
@@ -1726,6 +2435,72 @@ GDEFSTOR_Result gdefssql_compile_plan(const GDEFSSQL_Dialect * d,
   return GDEFSTOR_OK;
 }
 
+/* ---- for the nested compiler (compile_internal.h) ------------------------ */
+
+void gdefssql_c_refuse(Qc * q, GDEFSTOR_Result rc) {
+  refuse(q, rc);
+}
+
+void gdefssql_c_next_alias(Qc * q, char out[GDEFSSQL_NAME_CAP]) {
+  next_alias(q, out);
+}
+
+void gdefssql_c_node(Qc * q, const GDEFSTOR_QueryNode * n,
+    const Scope * here) {
+  node(q, n, here, NULL, 1);
+}
+
+void gdefssql_c_truth(Qc * q, int value) {
+  truth(q, value);
+}
+
+void gdefssql_c_lang_param(Qc * q, size_t k) {
+  lang_param(q, k);
+}
+
+void gdefssql_c_empty_param(Qc * q) {
+  empty_param(q);
+}
+
+void gdefssql_c_reaches(Qc * q, const char * ent, size_t k) {
+  reaches(q, ent, k);
+}
+
+int gdefssql_c_resolve_field(const GDEFSTOR_Type * type, const char * path,
+    size_t len, GDEFSTOR_FieldInfo * out) {
+  return resolve_field(type, path, len, out);
+}
+
+void gdefssql_c_field_source(Qc * q, const Scope * owner, size_t at,
+    const GDEFSTOR_FieldInfo * f, size_t nlang, Src * out) {
+  field_source(q, owner, at, f, nlang, out);
+}
+
+void gdefssql_c_in_rows(Qc * q, const Src * f, const Item * it) {
+  in_rows(q, f, it);
+}
+
+void gdefssql_c_item_joins(Qc * q, const Src * f, Item * it) {
+  item_joins(q, f, it);
+}
+
+void gdefssql_c_driven_open(Qc * q, const char * table, const char * alias) {
+  driven_open(q, table, alias);
+}
+
+void gdefssql_c_driven_close(Qc * q, const char * alias) {
+  driven_close(q, alias);
+}
+
+void gdefssql_c_exists_close(Qc * q) {
+  exists_close(q);
+}
+
+void gdefssql_c_blind(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
+    const char * item) {
+  blind_in(q, n, here, item);
+}
+
 /* ---- the public form ------------------------------------------------------ */
 
 struct GDEFSSQL_Compiled {
@@ -1766,6 +2541,45 @@ GDEFSSQL_Result gdefssql_query_compile(const GDEFSSQL_Dialect * dialect,
   gdefssql_sb_init(&c->sb[1], alloc, &c->d, qualifier);
   rc = gdefssql_compile_plan(&c->d, qualifier, plan, type_numbers,
       type_number_count, &c->sb[0], &c->sb[1]);
+  if (rc != GDEFSTOR_OK) {
+    gdefssql_compiled_free(c);
+    return gdefssql_result_from_port(rc);
+  }
+  *out = c;
+  return GDEFSSQL_OK;
+}
+
+GDEFSSQL_Result gdefssql_nested_compile(const GDEFSSQL_Dialect * dialect,
+    const char * qualifier, const GDEFSTOR_ModelNestedPlan * plan,
+    const uint32_t * type_numbers, size_t type_number_count,
+    const GDEFSSQL_Allocator * allocator, GDEFSSQL_Compiled ** out) {
+  const GDEFSTOR_Allocator * alloc =
+      allocator != NULL ? allocator : gcu_allocator_default();
+  GDEFSSQL_Compiled * c;
+  GDEFSTOR_Result rc;
+  GDEFSSQL_Result check;
+  if (out == NULL || plan == NULL) {
+    return GDEFSSQL_ERR_INVALID;
+  }
+  check = gdefssql_dialect_check(dialect);
+  if (check != GDEFSSQL_OK) {
+    return check;
+  }
+  if (qualifier != NULL && qualifier[0] != '\0' &&
+      !gdefssql_name_ok(qualifier, dialect->max_identifier)) {
+    return GDEFSSQL_ERR_INVALID;
+  }
+  c = (GDEFSSQL_Compiled *)gdefssql_mem0(alloc, sizeof *c);
+  if (c == NULL) {
+    return GDEFSSQL_ERR_OOM;
+  }
+  c->alloc = alloc;
+  c->d = *dialect;
+  c->count = 1;
+  gdefssql_sb_init(&c->sb[0], alloc, &c->d, qualifier);
+  gdefssql_sb_init(&c->sb[1], alloc, &c->d, qualifier);
+  rc = gdefssql_compile_nested(&c->d, qualifier, plan, type_numbers,
+      type_number_count, &c->sb[0], NULL);
   if (rc != GDEFSTOR_OK) {
     gdefssql_compiled_free(c);
     return gdefssql_result_from_port(rc);

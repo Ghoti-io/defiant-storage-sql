@@ -101,6 +101,7 @@ inline GDEFSSQL_Dialect StdDialect() {
   d.max_identifier = 63;
   d.max_binds = 32766;
   d.max_columns = 2000;
+  d.max_joins = 64;
   d.begin_read = "BEGIN";
   d.begin_write = "BEGIN IMMEDIATE";
   d.commit = "COMMIT";
@@ -138,6 +139,9 @@ inline GDEFSSQL_Dialect FakeDialect() {
   d.max_binds = 65535;
   d.max_columns = 1600;
   d.text_position = "strpos";
+  d.lateral_joins = 1;
+  d.exists_fence = " OFFSET 0";
+  d.max_joins = 0;
   d.begin_read = "START TRANSACTION READ ONLY";
   d.begin_write = "START TRANSACTION READ WRITE";
   d.commit = "COMMIT WORK";
@@ -265,7 +269,7 @@ inline const std::set<std::string> & Keywords() {
       "ALTER", "ADD", "COLUMN", "RETURNING", "CONFLICT", "DO", "EXCLUDED",
       "DUPLICATE", "CONCURRENTLY", "SCHEMA", "DROP", "SAVEPOINT", "ROLLBACK",
       "TO", "COALESCE", "NULLIF", "UNION", "ALL", "CASE", "WHEN", "THEN",
-      "END"};
+      "ELSE", "END", "CROSS", "LATERAL"};
   return k;
 }
 
@@ -453,6 +457,16 @@ inline Lexed Lex(const GDEFSSQL_Dialect & d, const std::string & sql) {
       k.s = sql.substr(p, sql.find('(', p) - p);
       out.toks.push_back(k);
       p += k.s.size();
+      continue;
+    }
+    if (c == '0' && !out.toks.empty() && out.toks.back().t == T_KW &&
+        out.toks.back().s == "OFFSET") {
+      /* The one literal: a fence's `OFFSET 0`. */
+      Tok k;
+      k.t = T_KW;
+      k.s = "0";
+      out.toks.push_back(k);
+      p++;
       continue;
     }
     if (c >= 'A' && c <= 'Z') {
@@ -841,7 +855,10 @@ class Parser {
       Want("WHEN");
       e->kids.push_back(Cond());
       Want("THEN");
-      e->kids.push_back(Operand());
+      e->kids.push_back(Branch());
+      if (Kw("ELSE")) {
+        e->kids.push_back(Branch());
+      }
       Want("END");
       return e;
     }
@@ -881,6 +898,15 @@ class Parser {
     return e;
   }
 
+  /* A CASE's branch: a value, or a condition in parentheses. */
+  ExprP Branch() {
+    if (IsPunct("(") &&
+        !(t_[i_ + 1].t == T_KW && t_[i_ + 1].s == "SELECT")) {
+      return Primary();
+    }
+    return Operand();
+  }
+
   std::shared_ptr<Select> SelectBody() {
     auto s = std::make_shared<Select>();
     Want("SELECT");
@@ -892,8 +918,35 @@ class Parser {
     f.table = TableName();
     f.alias = Id();
     s->from.push_back(f);
-    while (IsKw("JOIN") || IsKw("LEFT")) {
+    while (IsKw("JOIN") || IsKw("LEFT") || IsKw("CROSS")) {
       From j;
+      if (Kw("CROSS")) {
+        Want("JOIN");
+        j.join = 1;
+        if (Kw("LATERAL")) {
+          Punct("(");
+          Want("SELECT");
+          Punct("*");
+          Want("FROM");
+          j.table = TableName();
+          j.alias = Id();
+          Want("WHERE");
+          j.on = Cond();
+          Want("OFFSET");
+          Want("0");
+          Punct(")");
+          if (Id() != j.alias) {
+            throw std::runtime_error("a lateral join under another name");
+          }
+        } else {
+          j.table = TableName();
+          j.alias = Id();
+          Want("ON");
+          j.on = Cond();
+        }
+        s->from.push_back(j);
+        continue;
+      }
       j.join = Kw("LEFT") ? 2 : 1;
       Want("JOIN");
       j.table = TableName();
@@ -932,6 +985,8 @@ class Parser {
       s->limit = Operand();
       Want("OFFSET");
       s->offset = Operand();
+    } else if (Kw("OFFSET")) {
+      Want("0"); /* a fence */
     }
     return s;
   }
@@ -982,6 +1037,9 @@ class Parser {
       return e;
     }
     ExprP l = Operand();
+    if (l->k == Expr::CASE && (IsPunct(")") || IsKw("AND") || IsKw("OR"))) {
+      return l;
+    }
     if (Kw("IS")) {
       ExprP e = std::make_shared<Expr>();
       e->k = Kw("NOT") ? Expr::NOTNULL : Expr::ISNULL;
@@ -1173,8 +1231,10 @@ inline Val Eval(const Ctx & c, const Expr & e, std::vector<Frame> & fr) {
     return Val::Int(at == std::string::npos ? 0 : (int64_t)at + 1);
   }
   case Expr::CASE:
-    return TruthOf(Eval(c, *e.kids[0], fr)) == 1 ? Eval(c, *e.kids[1], fr)
-                                                 : Val();
+    if (TruthOf(Eval(c, *e.kids[0], fr)) == 1) {
+      return Eval(c, *e.kids[1], fr);
+    }
+    return e.kids.size() > 2 ? Eval(c, *e.kids[2], fr) : Val();
   case Expr::NULLIF: {
     Val a = Eval(c, *e.kids[0], fr);
     Val b = Eval(c, *e.kids[1], fr);

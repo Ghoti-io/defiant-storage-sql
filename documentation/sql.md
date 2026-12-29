@@ -330,7 +330,7 @@ becomes, with entity alias `a0` and its newest state `a1`:
 | `CONTAINS`, `STARTS_WITH` | wherever `op` stands above, `instr(l, r) > 0` or `instr(l, r) = 1` (or `GDEFSSQL_Dialect::text_position`), a field read from its folded column `vCf` and by the same translation rule as its value, a constant folded before it is bound; two constants are folded and decided by the compiler |
 | `CONTAINS`, `STARTS_WITH` with an `EMPTY_IF_NONE` field | the plain form, `OR` the haystack has no value while the needle holds the empty text, `OR` the needle has no value and there is a haystack |
 | and, or, not | `(... AND ...)`, `(... OR ...)`, `(NOT ...)`; an empty and is true, an empty or false |
-| EXISTS T | `EXISTS (SELECT NULL FROM tM_e x JOIN tM_n y ON y.rid = x.rid WHERE ...)`; OUTER operands name `a0` |
+| EXISTS T | `EXISTS (SELECT NULL FROM tM_e x JOIN tM_n y ON y.rid = x.rid WHERE ...)`; OUTER operands name `a0`. Its flat columns are read from one row and sought (below) |
 | BLIND (personal FIELD, MAC) | `owner.rid IN (SELECT b.ent FROM tN_b b JOIN tN_cG c ON c.ent = b.ent AND c.item = b.item AND c.vfrom = b.vfrom AND c.lang = b.lang WHERE b.lang = ? AND b.fld = ? AND b.mac = ?)`: the join on `vfrom` keeps an older version's MAC from matching |
 | sort key | a root field through `LEFT JOIN tN_c0 a2 ON a2.ent = a0.rid AND a2.lang = ?` and one more left join for each language of the order (in the `ON`, so an entity with no tree in one stays), or a fact; `DESC`; `NULLS FIRST`/`LAST` where the engine differs |
 | tiebreak | `a0.rid` ascending, last, always |
@@ -380,6 +380,44 @@ retired or group field, an EXISTS inside an EXISTS, an OUTER operand outside one
 node, operand, fact or flag, and two sides of different types or decimal
 scales. A statement with more parameters than the dialect allows is
 `GDEFSSQL_ERR_LIMIT`.
+
+### A relation row inside EXISTS
+
+The root fields of the other type that hold one value in every language (the
+relation's columns) are read from one row of its root table, joined once,
+instead of one `IN` subquery each. Where a conjunct ties such a column to an
+operand of the outer record by equality, the `EXISTS` is written from that
+operand: one arm seeks the column by each of the outer values, and, where
+either side has `EMPTY_IF_NONE`, a second arm asks for the empty text (or no
+value in the column) when the record's side holds it. A list of the record is
+driven from its item rows; a scalar is read once, guarded by `IS NOT NULL`.
+The dialect says how a subquery is kept as written
+(`GDEFSSQL_Dialect::exists_fence`), so that an engine which would flatten it
+and scan the relation does not.
+
+### The nested statement
+
+`nested_query` is one statement, the same text on every engine but for the
+dialect's members, and the same whatever the page size, offset or data:
+
+```
+WITH "page" AS MATERIALIZED (the base records: present, sorted, paged, counted),
+     "lN" AS MATERIALIZED (the items of list N) ...   -- lists with lists under
+SELECT ... FROM "page" ...                          -- base rows
+UNION ALL SELECT ... FROM (the members of a list)   -- one per listed list
+UNION ALL SELECT ... WHERE NOT EXISTS (SELECT NULL FROM "page")
+ORDER BY "pos", "n1", "i1", ... LIMIT ?
+```
+
+A list's items are numbered and counted within their parent row, before the
+cap. A value is a correlated subquery on the current table, so a language
+adds no table to a join, and a field hidden by a condition reads as no value
+wherever it is read. `where`, `link_where`, tests and conditions are compiled
+as an entity query's predicates are. The last branch carries the total of a
+page past the end. A row budget is a `LIMIT` of one more than it: a row past
+it is `GDEFSTOR_ERR_BUDGET`. More parameters, or more joined tables, than the
+dialect allows is `GDEFSSQL_ERR_LIMIT` before anything is prepared.
+`gdefssql_nested_compile()` gives the text.
 
 ## 6. Values
 
