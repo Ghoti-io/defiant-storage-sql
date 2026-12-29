@@ -139,10 +139,14 @@ struct Gen {
         return Num(type, 987654300 + Pick(90));
       }
     }
-    static const char * const texts[] = {"A", "B", "s1", "s2", "x", "y", "vat"};
+    /* Sharp s, a final sigma and accents both composed and not, for the
+     * fold the text predicates compare by. */
+    static const char * const texts[] = {"A", "B", "s1", "s2", "x", "y", "vat",
+        "Stra\xC3\x9F" "e", "\xCE\x9F\xCE\x94\xCE\x9F\xCE\xA3",
+        "cafe\xCC\x81", "CAF\xC3\x89"};
     switch (type) {
     case T:
-      return Txt(texts[Pick(7)]);
+      return Txt(texts[Pick(11)]);
     case R:
       return Ref(Chance(2) ? OrderId(1 + Pick(norders)) : CustId(1 + Pick(ncusts)));
     case D:
@@ -467,7 +471,8 @@ struct Gen {
    * value read as the empty text. */
   void TextPredicate(Built & b, GDEFSTOR_QueryNode * n) {
     static const char * const needles[] = {"a", "S", "B", "s1", "X", "vA", "at",
-        ""};
+        "", "SS", "strass", "\xCF\x83", "\xCF\x82", "\xC3\x89",
+        "e\xCC\x81"};
     if (distinct || !Textual(n->left) || !Textual(n->right) ||
         lang_rng() % 3 != 0) {
       return;
@@ -484,7 +489,7 @@ struct Gen {
       }
       b.values.push_back(std::make_unique<std::vector<GDEFSTOR_Value>>());
       for (size_t i = 0; i < o->value_count; i++) {
-        const char * s = needles[lang_rng() % 8];
+        const char * s = needles[lang_rng() % 14];
         GDEFSTOR_Value v;
         std::memset(&v, 0, sizeof v);
         v.type = T;

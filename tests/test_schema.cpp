@@ -392,6 +392,25 @@ TEST_F(Schema, AColumnLimitIsRefusedBeforeAnyStep) {
   EXPECT_EQ(GDEFSTOR_OK, Declare(rig.store, "shop.wide", wide));
 }
 
+TEST_F(Schema, AColumnLimitCountsTheFoldedCopiesOfTexts) {
+  GDEFSSQL_Dialect d = sqlstub::StdDialect();
+  d.max_columns = 16;
+  Open(d);
+  /* Five texts are thirteen columns in the group table and seventeen in the
+   * current one, which holds a folded copy of each. */
+  std::vector<F> wide;
+  for (int i = 0; i < 5; i++) {
+    wide.push_back(Field("c" + std::to_string(i), GDEFSTOR_FIELD_TEXT));
+  }
+  size_t from = Mark();
+  EXPECT_EQ(GDEFSTOR_ERR_LIMIT, Declare(rig.store, "shop.wide", wide));
+  for (const auto & s : DdlSince(*rig.engine, from)) {
+    EXPECT_EQ(std::string::npos, s.find("t1_")) << s;
+  }
+  wide.pop_back();
+  EXPECT_EQ(GDEFSTOR_OK, Declare(rig.store, "shop.wide", wide));
+}
+
 /* The same declaration under the fake dialect: every difference is one the
  * dialect names, and nothing else differs. */
 TEST_F(Schema, AnotherDialectWritesTheSameSchemaInItsOwnWords) {
@@ -859,6 +878,8 @@ TEST(Dialect, CheckRefusesWhatCouldCorruptTheText) {
       {"columns", [](GDEFSSQL_Dialect & x) { x.max_columns = 15; }, GDEFSSQL_ERR_INVALID},
       {"DDL outside", [](GDEFSSQL_Dialect & x) { x.ddl_transactional = 0; }, GDEFSSQL_ERR_UNSUPPORTED},
       {"a validity query and no drop", [](GDEFSSQL_Dialect & x) { x.index_valid = "SELECT"; x.index_drop = nullptr; }, GDEFSSQL_ERR_INVALID},
+      {"a text position that is no name", [](GDEFSSQL_Dialect & x) { x.text_position = "instr(x) OR ("; }, GDEFSSQL_ERR_INVALID},
+      {"an empty text position", [](GDEFSSQL_Dialect & x) { x.text_position = ""; }, GDEFSSQL_ERR_INVALID},
       {"an empty drop", [](GDEFSSQL_Dialect & x) { x.index_valid = "SELECT"; x.index_drop = ""; }, GDEFSSQL_ERR_INVALID},
       {"an empty schema statement", [](GDEFSSQL_Dialect & x) { x.qualifier_create = ""; }, GDEFSSQL_ERR_INVALID},
       {"an empty store query", [](GDEFSSQL_Dialect & x) { x.store_exists = ""; }, GDEFSSQL_ERR_INVALID},

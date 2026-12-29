@@ -1087,15 +1087,8 @@ static int constants_hold(Qc * q, int op, const GDEFSTOR_Value * l,
   }
   if (rc != GDEFSTOR_OK) {
     refuse(q, rc);
-  } else if (needle_len == 0) {
-    found = 1;
-  } else if (needle_len <= hay_len) {
-    size_t last =
-        op == GDEFSTOR_QUERY_STARTS_WITH ? 0 : hay_len - needle_len;
-    size_t i;
-    for (i = 0; i <= last && !found; i++) {
-      found = memcmp(hay + i, needle, needle_len) == 0;
-    }
+  } else {
+    found = gdefstor_text_holds(op, hay, hay_len, needle, needle_len);
   }
   gcu_allocator_free(q->sb->alloc, hay);
   gcu_allocator_free(q->sb->alloc, needle);
