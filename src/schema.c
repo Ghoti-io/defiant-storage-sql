@@ -898,7 +898,11 @@ static GDEFSTOR_Result pair_step(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
     col[k] = f.column;
   }
   key = GDEFSSQL_PAIR_COL(col[0], col[1]);
-  if (have(cat, 0, key, GDEFSSQL_ROLE_PAIR_INDEX) != NULL) {
+  /* A pair is the same pair in either order: one declared the other way
+   * round has its index already. */
+  if (have(cat, 0, key, GDEFSSQL_ROLE_PAIR_INDEX) != NULL ||
+      have(cat, 0, GDEFSSQL_PAIR_COL(col[1], col[0]),
+          GDEFSSQL_ROLE_PAIR_INDEX) != NULL) {
     return GDEFSTOR_OK;
   }
   gdefssql_name_index(index, tno, GDEFSSQL_ROLE_PAIR_INDEX, 0, key);

@@ -296,7 +296,7 @@ inline bool KnownIdent(const std::string & s) {
   if (fixed.count(s) != 0) {
     return true;
   }
-  /* t<n>_[esrn], t<n>p, t<n>_[gc]<n>, t<n>_[ij]<n>_<n>, t<n>_b[ms], v<n>[sf],
+  /* t<n>_[esrn], t<n>p, t<n>_[gc]<n>, t<n>_[ij]<n>_<n>, t<n>_b[ms], t<n>_p<n>_<n>, v<n>[sf],
    * a<n>, r<n> (a translation's join), s<n>.
    * Matched by hand: GCC 16's std::regex trips -Wmaybe-uninitialized under
    * the sanitizers. */
@@ -344,7 +344,7 @@ inline bool KnownIdent(const std::string & s) {
       i++;
       return digits() && i == s.size();
     }
-    if (s[i] == 'i' || s[i] == 'j') {
+    if (s[i] == 'i' || s[i] == 'j' || s[i] == 'p') {
       i++;
       if (!digits() || i >= s.size() || s[i] != '_') {
         return false;

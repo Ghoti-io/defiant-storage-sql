@@ -47,6 +47,7 @@
 #define gdefssql_c_truth GHOTIIO_DEFSSQL(gdefssql_c_truth)
 #define gdefssql_compile_nested GHOTIIO_DEFSSQL(gdefssql_compile_nested)
 #define gdefssql_c_item_joins GHOTIIO_DEFSSQL(gdefssql_c_item_joins)
+#define gdefssql_c_value_of GHOTIIO_DEFSSQL(gdefssql_c_value_of)
 
 typedef struct Scope {
   const GDEFSTOR_Type * type;
@@ -168,6 +169,8 @@ void gdefssql_c_blind(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
 /* The climb of a localized item (and the translation joins of a translatable
  * one) after @p it's own table. */
 void gdefssql_c_item_joins(Qc * q, const Src * f, Item * it);
+/* The value shown of item @p it, its joins made by item_joins(). */
+void gdefssql_c_value_of(Qc * q, const Src * f, const Item * it);
 
 /* What a column of a nested query's statement carries. */
 typedef struct GDEFSSQL_NestedSlot {

@@ -1303,12 +1303,6 @@ static int constants_hold(Qc * q, int op, const GDEFSTOR_Value * l,
   return found;
 }
 
-/*
- * A text predicate where a side is a field flagged EMPTY_IF_NONE: to the pairs
- * of real values it adds those of the empty text such a field reads as. A
- * haystack with no value holds a needle that is empty; a needle with no value
- * is held by every haystack there is.
- */
 /* `x = ''`, of a scalar. */
 static void scalar_is_empty(Qc * q, const Src * x) {
   gdefssql_sb_kw(q->sb, "(");
@@ -1322,6 +1316,12 @@ static void scalar_is_empty(Qc * q, const Src * x) {
   gdefssql_sb_kw(q->sb, ")");
 }
 
+/*
+ * A text predicate where a side is a field flagged EMPTY_IF_NONE: to the pairs
+ * of real values it adds those of the empty text such a field reads as. A
+ * haystack with no value holds a needle that is empty; a needle with no value
+ * is held by every haystack there is.
+ */
 static void compare_text(Qc * q, int op, const Src * l, const Src * r) {
   int l_reads_empty = l->kind == SRC_FIELD && l->empty;
   int r_reads_empty = r->kind == SRC_FIELD && r->empty;
@@ -1666,7 +1666,9 @@ static int indexed_together(const GDEFSTOR_Type * type, uint32_t a,
  * What to seek by. Where the type declares an index over two columns that
  * conjuncts equate, both are left for the engine to seek: a tie with a
  * constant first (no more arms), then two ties, then two constants with no
- * tie. Otherwise the first tie written, or the constant.
+ * tie. Otherwise the first tie written; and where a constant alone is sought,
+ * the second written where there are two, core writing the relation's name
+ * first, which every row of the relation has.
  */
 static void seek_choose(const GDEFSTOR_Type * type, Seek * s) {
   size_t i;
@@ -2052,7 +2054,10 @@ static void seek_arm(Qc * q, const Seek * seek, unsigned empty,
         gdefssql_sb_kw(q->sb, " AND ");
       }
     }
-  } else if (a.driven) {
+  } else if (a.driven && !(seek->tie[1] != NULL && seek->with == NULL &&
+                             nulls == 3u)) {
+    /* Not where every column sought is IS NULL: an entity with no root row
+     * answers that, and only the left join below finds it. */
     gdefssql_sb_table(q->sb, t);
     gdefssql_sb_kw(q->sb, " ");
     gdefssql_sb_ident(q->sb, row);
@@ -2755,6 +2760,10 @@ void gdefssql_c_in_rows(Qc * q, const Src * f, const Item * it) {
 
 void gdefssql_c_item_joins(Qc * q, const Src * f, Item * it) {
   item_joins(q, f, it);
+}
+
+void gdefssql_c_value_of(Qc * q, const Src * f, const Item * it) {
+  value_of(q, f, it);
 }
 
 void gdefssql_c_driven_open(Qc * q, const char * table, const char * alias) {

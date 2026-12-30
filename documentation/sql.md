@@ -48,15 +48,15 @@ and, for a tenant with a qualifier (a Postgres schema), written after it.
 `dss_name (tno, grp, col, role, name, kind)` maps every generated table,
 column and index to what it holds: `role` is 1 entity, 2 state, 3 revision,
 4 newest state, 5 item versions, 6 current items, 7 value column, 8 subject
-column, 9 field index, 10 subject index, 11 the entity lookup `tNp`, 12 one
-of the tenant tables' two indexes (`tno` 0; `col` 0 `dss_type_tno`, 1
-`dss_entity_rid`), 13 the blind table, 14 its MAC index, 15 its subject
-index (the last three at `grp` 0, `col` 0), 17 an index over two root fields (`grp` 0; `col` is the first column times
-65536 plus the second), 16 one of the tenant tables of
-story S6a (`tno` 0, `grp` 0; `col` 0 `dss_record`, 1 `dss_seq`, 2
-`dss_outbox`, 3 `dss_outbox_id`); `kind` is a value column's logical type, plus 256 for a
-personal field, and an index's 0 once it is built, 512 while it is pending
-(section 3).
+column, 9 field index, 10 subject index, 11 the entity lookup `tNp`, 12 one of
+the tenant tables' two indexes (`tno` 0; `col` 0 `dss_type_tno`, 1
+`dss_entity_rid`), 13 the blind table, 14 its MAC index, 15 its subject index
+(the last three at `grp` 0, `col` 0), 16 one of the tenant tables of story S6a
+(`tno` 0, `grp` 0; `col` 0 `dss_record`, 1 `dss_seq`, 2 `dss_outbox`, 3
+`dss_outbox_id`), 17 an index over two root fields (`grp` 0; `col` is the
+first column times 65536 plus the second). `kind` is a value column's logical
+type, plus 256 for a personal field, and an index's 0 once it is built, 512
+while it is pending (section 3).
 
 ## 2. Tables
 
@@ -417,6 +417,11 @@ driven from its item rows; a scalar is read once, guarded by `IS NOT NULL`.
 The dialect says how a subquery is kept as written
 (`GDEFSSQL_Dialect::exists_fence`), so that an engine which would flatten it
 and scan the relation does not.
+
+Where an arm seeks by a constant alone, no tie driving it and no index over
+two columns applying, and two constants or more are written, the second is
+taken: core writes the relation's name first, which every row of the relation
+has, so it narrows nothing.
 
 One column is sought, unless the row's type declares an index over two fields
 (`GDEFSTOR_TypeSpec::indexes`) and the conjuncts equate both. Then both are

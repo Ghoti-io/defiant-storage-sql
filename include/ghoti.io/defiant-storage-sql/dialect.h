@@ -208,18 +208,20 @@ typedef struct GDEFSSQL_Dialect {
    * and fold nothing itself. NULL: `instr` (SQLite). */
   const char * text_position;
   /**
-   * How a join whose left side drives is written. 0: `CROSS JOIN t a ON c`,
-   * which SQLite never reorders. 1: `CROSS JOIN LATERAL (SELECT * FROM t a
-   * WHERE c OFFSET 0) a`, for an engine that reorders any plain join; it
-   * needs exists_fence.
+   * How a join whose left side drives is written; 0 or 1, no other value.
+   * 0: `CROSS JOIN t a ON c`, which SQLite never reorders. 1: `CROSS JOIN
+   * LATERAL (SELECT * FROM t a WHERE c OFFSET 0) a`, for an engine that
+   * reorders any plain join; it needs exists_fence.
    */
   int lateral_joins;
   /**
    * Written at the end of every correlated EXISTS (" OFFSET 0", which keeps
-   * PostgreSQL from turning one into a join), or NULL for none.
+   * PostgreSQL from turning one into a join), or NULL for none. An empty
+   * string is refused.
    */
   const char * exists_fence;
-  /** The most tables one SELECT may join, or 0 for no limit. */
+  /** The most tables one SELECT may join: 0 for no limit, else at least 16.
+   * A statement that needs more is refused. */
   size_t max_joins;
 } GDEFSSQL_Dialect;
 
@@ -237,7 +239,10 @@ typedef struct GDEFSSQL_Dialect {
  *   @ref GDEFSSQL_Dialect::index_build with a byte of `[a-z0-9_]`, an empty
  *   @ref GDEFSSQL_Dialect::text_position, or
  *   @ref GDEFSSQL_Dialect::index_valid without
- *   @ref GDEFSSQL_Dialect::index_drop. Zero
+ *   @ref GDEFSSQL_Dialect::index_drop, a
+ *   @ref GDEFSSQL_Dialect::lateral_joins other than 0 or 1, an empty
+ *   @ref GDEFSSQL_Dialect::exists_fence, lateral_joins of 1 with no fence, or
+ *   a @ref GDEFSSQL_Dialect::max_joins of 1 to 15. Zero
  *   @ref GDEFSSQL_Dialect::ddl_transactional is ::GDEFSSQL_ERR_UNSUPPORTED.
  */
 GDEFSSQL_API GDEFSSQL_Result gdefssql_dialect_check(

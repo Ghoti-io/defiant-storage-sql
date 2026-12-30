@@ -963,6 +963,14 @@ static void operand_value(Nc * c, const Inst * in,
   if (failed(c)) {
     return;
   }
+  if (n == 0 && o->kind != GDEFSTOR_QUERY_FIELD) {
+    /* A list no target in hand has: no instance, a value of the class. */
+    int scale;
+    int personal;
+    int type = operand_class(c, o, &scale, &personal);
+    null_as(c, gdefssql_value_coltype(type, personal));
+    return;
+  }
   switch (o->kind) {
   case GDEFSTOR_QUERY_FIELD: {
     int scale;
@@ -1528,36 +1536,38 @@ static void reverse_holds(Nc * c, const Inst * from, size_t node,
   const Scope * s = &in->s[k];
   size_t at = 0;
   Src src;
-  char a[GDEFSSQL_NAME_CAP];
+  Item it;
   char t[GDEFSSQL_NAME_CAP];
-  char name[GDEFSSQL_NAME_CAP];
   if (!reverse_field(c, node, in, k, &at, &src)) {
     gdefssql_c_truth(&c->q, 0);
     return;
   }
-  if (!src.multiple) {
+  /* One column of the shared root row is read as it stands. */
+  if (!src.multiple && src.grp == 0 && !src.localized) {
     field_value(c, &src, in, k, READ_VALUE);
     kw(c, " = ");
     entity_column(c, from, "pid");
     return;
   }
-  gdefssql_c_next_alias(&c->q, a);
+  /* Anything else has rows: any item of the list shown, the chosen
+   * language's where it is per-language, under any item above it. */
+  memset(&it, 0, sizeof it);
+  gdefssql_c_next_alias(&c->q, it.a);
+  memcpy(it.top, it.a, sizeof it.top);
   gdefssql_name_table(t, s->tno, GDEFSSQL_ROLE_CURRENT, src.grp);
-  gdefssql_name_column(name, src.col, GDEFSSQL_COLUMN_VALUE);
   kw(c, "EXISTS (SELECT NULL FROM ");
   gdefssql_sb_table(c->q.sb, t);
   kw(c, " ");
-  ident(c, a);
+  ident(c, it.a);
+  gdefssql_c_item_joins(&c->q, &src, &it);
   kw(c, " WHERE ");
-  col(c, a, "ent");
+  col(c, it.a, "ent");
   kw(c, " = ");
   col(c, s->e, "rid");
   kw(c, " AND ");
-  col(c, a, "lang");
-  kw(c, " = ");
-  empty_text(c);
+  gdefssql_c_in_rows(&c->q, &src, &it);
   kw(c, " AND ");
-  col(c, a, name);
+  gdefssql_c_value_of(&c->q, &src, &it);
   kw(c, " = ");
   entity_column(c, from, "pid");
   gdefssql_c_exists_close(&c->q);

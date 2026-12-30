@@ -681,6 +681,15 @@ TEST_F(Compile, TheTiebreakIsTheRowAscending) {
 
 /* ---- the nested statement ------------------------------------------------ */
 
+static GDEFSSQL_Result CompileNested(const GDEFSSQL_Dialect & d,
+    const GDEFSTOR_ModelNestedPlan & plan, const uint32_t * tnos, size_t n) {
+  GDEFSSQL_Compiled * c = nullptr;
+  GDEFSSQL_Result rc =
+      gdefssql_nested_compile(&d, nullptr, &plan, tnos, n, nullptr, &c);
+  gdefssql_compiled_free(c);
+  return rc;
+}
+
 /* Customers, their orders listed with the number hidden until the order is
  * published, and only those customers for whom a row of a relation names one
  * of the listed orders' skus, or nothing where a line has none: the
@@ -792,6 +801,72 @@ struct NestedForm {
     }
   }
 };
+
+/* One SELECT of the nested statement joins each single node's entity and
+ * state: ten of them are over sixteen tables. */
+TEST_F(Compile, ANestedPlanOverAnEngineLimitIsALimit) {
+  Open(sqlstub::StdDialect(), false);
+  ASSERT_EQ(GDEFSTOR_OK, Declare(rig.store, "shop.member",
+      {Field("c0", qgen::T, qgen::IDX), Field("c1", qgen::T, qgen::IDX)}));
+  NestedForm f;
+  f.Build(rig.store, 10);
+
+  GDEFSTOR_NestedTarget cust;
+  std::memset(&cust, 0, sizeof cust);
+  cust.size = sizeof cust;
+  cust.type = "shop.cust";
+  cust.type_len = 9;
+  GDEFSTOR_NestedTarget order = cust;
+  order.type = "shop.order";
+  order.type_len = 10;
+  GDEFSTOR_NestedNode nodes[11];
+  GDEFSTOR_NestedColumn columns[10];
+  std::memset(nodes, 0, sizeof nodes);
+  std::memset(columns, 0, sizeof columns);
+  nodes[0].size = sizeof nodes[0];
+  nodes[0].kind = GDEFSTOR_NESTED_BASE;
+  nodes[0].targets = &order;
+  nodes[0].target_count = 1;
+  for (int i = 1; i < 11; i++) {
+    nodes[i].size = sizeof nodes[i];
+    nodes[i].kind = GDEFSTOR_NESTED_FOLLOW;
+    nodes[i].field = "buyer";
+    nodes[i].field_len = 5;
+    nodes[i].targets = &cust;
+    nodes[i].target_count = 1;
+    columns[i - 1].size = sizeof columns[0];
+    columns[i - 1].operand = f.b.FieldOp("name");
+    columns[i - 1].operand.node = (size_t)i;
+  }
+  GDEFSTOR_NestedQuery joined = f.query;
+  joined.nodes = nodes;
+  joined.node_count = 11;
+  joined.columns = columns;
+  joined.column_count = 10;
+  GDEFSTOR_ModelNestedPlan plan = f.plan;
+  plan.query = &joined;
+  GDEFSSQL_Dialect d = sqlstub::StdDialect();
+  EXPECT_EQ(GDEFSSQL_OK, CompileNested(d, plan, f.tnos, 3));
+  d.max_joins = 16;
+  EXPECT_EQ(GDEFSSQL_ERR_LIMIT, CompileNested(d, plan, f.tnos, 3));
+
+  /* Six lists of two hundred values are more than the oldest limit on
+   * parameters. */
+  std::vector<const GDEFSTOR_QueryNode *> all = {f.nodes[0].require};
+  for (int k = 0; k < 6; k++) {
+    std::vector<V> many;
+    for (int i = 0; i < 200; i++) {
+      many.push_back(Txt("v" + std::to_string(k * 200 + i)));
+    }
+    all.push_back(f.b.Cmp(GDEFSTOR_QUERY_IN, f.b.FieldOp("name"),
+        f.b.Vals(many)));
+  }
+  f.nodes[0].require = f.b.Op(GDEFSTOR_QUERY_AND, all);
+  d = sqlstub::StdDialect();
+  EXPECT_EQ(GDEFSSQL_OK, CompileNested(d, f.plan, f.tnos, 3));
+  d.max_binds = 999;
+  EXPECT_EQ(GDEFSSQL_ERR_LIMIT, CompileNested(d, f.plan, f.tnos, 3));
+}
 
 TEST_F(Compile, ANestedStatementIsOneTextWhateverThePage) {
   Open(sqlstub::StdDialect(), false);

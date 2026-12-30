@@ -118,6 +118,44 @@ TEST_F(Schema, ANestedDeclarationYieldsTheDocumentedTables) {
   }
 }
 
+/* An index over two fields is one object, whichever way round a later
+ * declaration names them. */
+TEST_F(Schema, APairIndexIsBuiltOnceInEitherOrder) {
+  Open(sqlstub::StdDialect());
+  const std::vector<F> fields = {Field("x", T), Field("y", T)};
+  auto declare = [&](const char * first, const char * second) {
+    SpecArena arena;
+    GDEFSTOR_IndexSpec pair;
+    std::memset(&pair, 0, sizeof pair);
+    pair.first = first;
+    pair.first_len = 1;
+    pair.second = second;
+    pair.second_len = 1;
+    GDEFSTOR_TypeSpec spec;
+    std::memset(&spec, 0, sizeof spec);
+    spec.size = sizeof spec;
+    spec.name = "shop.pair";
+    spec.name_len = 9;
+    spec.fields = arena.Make(fields);
+    spec.field_count = 2;
+    spec.indexes = &pair;
+    spec.index_count = 1;
+    return InWrite(rig.store, [&](GDEFSTOR_Write * w) {
+      return gdefstor_type_declare(w, &spec);
+    });
+  };
+  size_t from = Mark();
+  ASSERT_EQ(GDEFSTOR_OK, declare("x", "y"));
+  int built = 0;
+  for (const std::string & s : DdlSince(*rig.engine, from)) {
+    built += s.find("INDEX IF NOT EXISTS \"t1_p0_1\"") != std::string::npos;
+  }
+  EXPECT_EQ(1, built);
+  from = Mark();
+  ASSERT_EQ(GDEFSTOR_OK, declare("y", "x"));
+  EXPECT_EQ(std::vector<std::string>(), DdlSince(*rig.engine, from));
+}
+
 /* The schema steps live in the backend's type_store; the port skips it for an
  * equal declaration, so it is called here directly, twice. */
 TEST_F(Schema, RedeclaringTheSameTreeRunsNoStep) {
@@ -843,12 +881,14 @@ TEST_F(Executor, ACommitAfterAFailedStatementCommitsNothing) {
 /* The test engine's own instrument: what it takes for a generated name. */
 TEST(Stub, OnlyGeneratedNamesAreIdentifiers) {
   for (const char * ok : {"t1_e", "t12_n", "t3p", "t2_g0", "t2_c14", "t1_i2_0",
-           "t9_j0_4", "v0", "v13s", "a7", "s2", "rid", "dss_name"}) {
+           "t9_j0_4", "t1_p0_1", "v0", "v13s", "a7", "s2", "rid",
+           "dss_name"}) {
     EXPECT_TRUE(sqlstub::KnownIdent(ok)) << ok;
   }
   for (const char * bad : {"", "t", "t1", "t1_", "t1_x", "t1_g", "t1_gx",
            "t1_i2", "t1_i2_", "t1_ex", "v", "vs", "v1x", "a", "title", "QQ",
-           "t1p2", "dss_namex", "lines.sku", "SELECT"}) {
+           "t1p2", "t1_p", "t1_p0", "t1_p0_", "dss_namex", "lines.sku",
+           "SELECT"}) {
     EXPECT_FALSE(sqlstub::KnownIdent(bad)) << bad;
   }
 }
@@ -884,6 +924,11 @@ TEST(Dialect, CheckRefusesWhatCouldCorruptTheText) {
       {"an empty schema statement", [](GDEFSSQL_Dialect & x) { x.qualifier_create = ""; }, GDEFSSQL_ERR_INVALID},
       {"an empty store query", [](GDEFSSQL_Dialect & x) { x.store_exists = ""; }, GDEFSSQL_ERR_INVALID},
       {"a build word that runs into a name", [](GDEFSSQL_Dialect & x) { x.index_build = "concurrently "; }, GDEFSSQL_ERR_INVALID},
+      {"a lateral flag of 2", [](GDEFSSQL_Dialect & x) { x.lateral_joins = 2; x.exists_fence = " OFFSET 0"; }, GDEFSSQL_ERR_INVALID},
+      {"an empty fence", [](GDEFSSQL_Dialect & x) { x.exists_fence = ""; }, GDEFSSQL_ERR_INVALID},
+      {"lateral joins with no fence", [](GDEFSSQL_Dialect & x) { x.lateral_joins = 1; x.exists_fence = nullptr; }, GDEFSSQL_ERR_INVALID},
+      {"one join", [](GDEFSSQL_Dialect & x) { x.max_joins = 1; }, GDEFSSQL_ERR_INVALID},
+      {"fifteen joins", [](GDEFSSQL_Dialect & x) { x.max_joins = 15; }, GDEFSSQL_ERR_INVALID},
   };
   for (const auto & b : bad) {
     GDEFSSQL_Dialect x = sqlstub::StdDialect();
@@ -891,6 +936,9 @@ TEST(Dialect, CheckRefusesWhatCouldCorruptTheText) {
     EXPECT_EQ(b.want, gdefssql_dialect_check(&x)) << b.why;
   }
   EXPECT_EQ(GDEFSSQL_ERR_INVALID, gdefssql_dialect_check(nullptr));
+  d = sqlstub::StdDialect();
+  d.max_joins = 16;
+  EXPECT_EQ(GDEFSSQL_OK, gdefssql_dialect_check(&d));
 }
 
 /* Records, counters and the outbox are four tenant tables, each recorded in
