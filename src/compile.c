@@ -964,15 +964,48 @@ static void scalar_cmp(Qc * q, int op, const Src * l, const Src * r) {
   gdefssql_sb_kw(q->sb, ")");
 }
 
-/* `(NOT owner.rid IN (...))` of the items with a value: the field has no value
- * in its scope's language. Two-valued: keys against keys. */
+/* member() asked of this record alone: an EXISTS a place the value shown can
+ * be, each sought by the record's row id and each closed with the dialect's
+ * fence. It reads the same rows as `owner.rid IN (...)` and costs one probe a
+ * record. The IN form under an OR or a NOT is a set an engine builds in its
+ * working memory, and reads again for every record once it does not fit. */
+static void member_of(Qc * q, const Src * f, const Cond * c) {
+  size_t k;
+  gdefssql_sb_kw(q->sb, "(");
+  for (k = 0; k < arms(f); k++) {
+    Item it;
+    char t[GDEFSSQL_NAME_CAP];
+    next_alias(q, it.a);
+    gdefssql_sb_kw(q->sb, k == 0 ? "EXISTS (SELECT NULL FROM "
+                                  : " OR EXISTS (SELECT NULL FROM ");
+    gdefssql_name_table(t, f->owner->tno, GDEFSSQL_ROLE_CURRENT, f->grp);
+    gdefssql_sb_table(q->sb, t);
+    gdefssql_sb_kw(q->sb, " ");
+    gdefssql_sb_ident(q->sb, it.a);
+    if (f->localized) {
+      climb(q, f, &it);
+    }
+    gdefssql_sb_kw(q->sb, " WHERE ");
+    col_is(q, it.a, "ent");
+    gdefssql_sb_col(q->sb, f->owner->e, "rid");
+    gdefssql_sb_kw(q->sb, " AND ");
+    arm(q, f, &it, f->owner->e, k);
+    gdefssql_sb_kw(q->sb, " AND ");
+    condition(q, f, c, it.a);
+    exists_close(q);
+  }
+  gdefssql_sb_kw(q->sb, ")");
+}
+
+/* `(NOT (EXISTS ...))` of the items with a value: the field has no value in
+ * its scope's language. Two-valued. */
 static void field_none(Qc * q, const Src * f) {
   Cond c;
   c.op = 0;
   c.l = NULL;
   c.r = NULL;
   gdefssql_sb_kw(q->sb, "(NOT ");
-  member(q, f, &c);
+  member_of(q, f, &c);
   gdefssql_sb_kw(q->sb, ")");
 }
 
@@ -988,7 +1021,13 @@ static void field_has_empty(Qc * q, const Src * f) {
   e.type = f->type;
   e.values = &v;
   e.nvalues = 1;
-  field_in(q, GDEFSTOR_QUERY_EQ, f, &e);
+  {
+    Cond c;
+    c.op = GDEFSTOR_QUERY_EQ;
+    c.l = f;
+    c.r = &e;
+    member_of(q, f, &c);
+  }
 }
 
 static int is_empty_text(const GDEFSTOR_Value * v) {

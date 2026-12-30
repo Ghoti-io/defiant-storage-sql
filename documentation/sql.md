@@ -337,7 +337,7 @@ becomes, with entity alias `a0` and its newest state `a1`:
 | page | `LIMIT ? OFFSET ?`; "every match" is `INT64_MAX` |
 | total | `SELECT COUNT(*)` of the same predicate, no order, no page |
 | `REVISION_WHO` | `(SELECT NULLIF(r.who, ?) FROM tN_r r WHERE r.rid = a0.rid AND r.rev = a0.rev)`, bound `''`: the newest revision's author by the revision table's key, none for the system's; nullable, guarded as the creator is |
-| `= ` with an `EMPTY_IF_NONE` field | the plain form, `OR` the field has no value (`(NOT owner.rid IN (SELECT c.ent FROM tN_cG c WHERE c.lang = ? AND c.vC IS NOT NULL))`) while the other side holds the empty text: a constant `''`, a scalar equal to `''`, or another field holding `''` or, flagged too, holding nothing |
+| `= ` with an `EMPTY_IF_NONE` field | the plain form, `OR` the field has no value (below, "Whether a field has a value") while the other side holds the empty text: a constant `''`, a scalar equal to `''`, or another field holding `''` or, flagged too, holding nothing |
 | `AS_TEXT` | nothing: a reference column is text already; only the type check changes |
 | sort key `FIRST` | `(SELECT c.v0 FROM tN_cG c WHERE c.ent = a0.rid AND c.lang = ? AND c.v0 IS NOT NULL ORDER BY c.ord, c.item LIMIT ? OFFSET ?)`, bound 1 and 0 |
 | sort key `EMPTY_IF_NONE` | `COALESCE(key, ?)`, bound `''`, so no value ties with the empty text |
@@ -364,6 +364,27 @@ not stopped the order: `AND e.srclang NOT IN (L1, .., Lk)`.
 
 A blind match takes the same selects, so it finds only the value that is
 shown. Everything is resolved inside the one statement.
+
+### Whether a field has a value
+
+The tests an `EMPTY_IF_NONE` field adds, that it has no value and that it
+holds the empty text, are asked of one record: one correlated `EXISTS` for
+each of the selects above, each with `c.ent = owner.rid` in its `WHERE` and
+closed with `GDEFSSQL_Dialect::exists_fence`, and
+
+```
+no value:    (NOT (EXISTS (... AND c.vC IS NOT NULL) OR EXISTS ...))
+empty text:  (EXISTS (... AND c.vC = ?) OR EXISTS ...)
+```
+
+`owner.rid IN (SELECT c.ent FROM tN_cG c WHERE P)` holds where some row with
+`P` has that `ent`, which is `EXISTS (... WHERE c.ent = owner.rid AND P)`;
+`ent` and `rid` are never NULL, so both forms are two-valued and `NOT` of one
+is `NOT` of the other. The difference is cost. These tests stand under `OR`
+and `NOT`, where no engine turns a subquery into a join: an `IN` there is a
+set built in the engine's working memory, and Postgres, once the set is past
+`work_mem`, reads it again for every record. The correlated form is one seek
+of the current table's key for each record, whatever the settings.
 
 Every comparison is TRUE or FALSE, never UNKNOWN, which is what makes SQL's
 `NOT` the port's `not`: an `IN` whose left side is a key and whose subquery

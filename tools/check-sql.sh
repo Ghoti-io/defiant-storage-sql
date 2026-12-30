@@ -450,6 +450,15 @@ plant membership-null-row-dropped src/compile.c testConformance \
   '  if (0) {
     gdefssql_sb_kw(q->sb, " OR ");'
 
+# The no-value test without its correlation: "no entity has a value".
+plant membership-no-value-uncorrelated src/compile.c testConformance \
+  'ModelMembership.AColumnAgainstEveryKindOfOperandOfTheRecord' \
+  '    col_is(q, it.a, "ent");
+    gdefssql_sb_col(q->sb, f->owner->e, "rid");
+    gdefssql_sb_kw(q->sb, " AND ");
+    arm(q, f, &it, f->owner->e, k);' \
+  '    arm(q, f, &it, f->owner->e, k);'
+
 # A multi-valued outer field sought by a scalar subquery: its first value.
 plant membership-scalar-subquery src/compile.c testConformance \
   'ModelMembership.AColumnAgainstEveryKindOfOperandOfTheRecord' \
