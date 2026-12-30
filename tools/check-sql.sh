@@ -35,6 +35,7 @@ plant_control testConformance 'ModelBlindPut.*'
 plant_control testBlind 'BlindSql.*'
 plant_control testConformance 'ModelRecords.*:ModelCounters.*:ModelOutbox.*:ModelSystem.*'
 plant_control testConformance 'ModelLanguage*'
+plant_control testConformance 'ModelCopies*'
 
 # An identifier made from the caller's field name, with the one gate on
 # identifiers (gdefssql_sb_ident's check) gone: caller text in SQL.
@@ -573,6 +574,44 @@ plantm reverse-ignores-condition testQuery \
       join_close' \
   '      (void)at;
       join_close'
+
+# A copy still being built is read.
+plant pending-copy-read src/backend.c testConformance \
+  'ModelCopiesQuery.EveryCopyStateAnswersAlike' \
+  '    if (h->ready && !h->dropped && chain_is(' \
+  '    if (!h->dropped && chain_is('
+
+# A copy is taken whose chain only starts with the query's.
+plant longer-chain-copy-read src/backend.c testConformance \
+  'ModelCopiesQuery.EveryCopyStateAnswersAlike' \
+  '    at += order[i].len;
+  }
+  return at == len;' \
+  '    at += order[i].len;
+  }
+  return 1;'
+
+# A comparison under OR narrows the base as one every row must meet.
+plant seek-under-or src/nested.c testConformance \
+  'ModelCopiesQuery.EveryCopyStateAnswersAlike' \
+  '  if (n->op == GDEFSTOR_QUERY_AND) {
+    for (i = 0; n->children != NULL && i < n->child_count; i++) {
+      found += seeks(' \
+  '  if (n->op == GDEFSTOR_QUERY_AND || n->op == GDEFSTOR_QUERY_OR) {
+    for (i = 0; n->children != NULL && i < n->child_count; i++) {
+      found += seeks('
+
+# A test column is answered from a copy.
+plant test-column-reads-copy src/nested.c testQuery \
+  'Compile.ATestColumnAndAFieldConditionReadNoCopy' \
+  '    predicate(c, column->tests[k], &in->s[k], NULL, 0);' \
+  '    predicate(c, column->tests[k], &in->s[k], NULL, 1);'
+
+# A field condition is answered from a copy.
+plant field-condition-reads-copy src/nested.c testQuery \
+  'Compile.ATestColumnAndAFieldConditionReadNoCopy' \
+  '    predicate(c, t->conditions[i].when, s, NULL, 0);' \
+  '    predicate(c, t->conditions[i].when, s, NULL, 1);'
 
 # The stale-object plant. A plant's copy starts from the finished build, so the
 # edit has to be compiled into it; this one is made not to be (the object that

@@ -95,11 +95,18 @@ enum {
   GDEFSSQL_ROLE_BLIND_INDEX = 14,   /* tN_bm on tN_b (fld, mac) */
   GDEFSSQL_ROLE_BLIND_SUBJECT = 15, /* tN_bs on tN_b (subject) */
   /* tno 0: the tenant tables of story S6a, col 0 dss_record, col 1 dss_seq,
-   * col 2 dss_outbox, col 3 dss_outbox_id */
+   * col 2 dss_outbox, col 3 dss_outbox_id, col 4 dss_copywant, col 5
+   * dss_copylang, col 6 dss_copy */
   GDEFSSQL_ROLE_SYSTEM = 16,
   /* tN_pA_B on tN_c0 (vA, vB, lang, ent): an index over two root fields. Its
    * record's grp is 0 and its col GDEFSSQL_PAIR_COL(A, B). */
-  GDEFSSQL_ROLE_PAIR_INDEX = 17
+  GDEFSSQL_ROLE_PAIR_INDEX = 17,
+  /* The saved language copies (model.h). One table per group with a copied
+   * field (translatable, indexed, not personal): tN_lG, one row per copy,
+   * entity and shared item. */
+  GDEFSSQL_ROLE_COPY = 18,       /* tN_lG */
+  GDEFSSQL_ROLE_COPY_VALUE = 19, /* column vC of tN_lG */
+  GDEFSSQL_ROLE_COPY_INDEX = 20  /* tN_kG_C on tN_lG (cno, vC, ent) */
 };
 
 /* A two-field index's two columns as one dss_name.col. A declaration has at
@@ -215,7 +222,7 @@ void * gdefssql_mem0(const GDEFSTOR_Allocator * alloc, size_t n);
 /* Compile into two builders (the total, then the page unless count only). */
 GDEFSTOR_Result gdefssql_compile_plan(const GDEFSSQL_Dialect * d,
     const char * qual, const GDEFSTOR_ModelPlan * plan,
-    const uint32_t * tnos, size_t ntnos, GDEFSSQL_Sb * total,
-    GDEFSSQL_Sb * page);
+    const uint32_t * tnos, size_t ntnos, const GDEFSSQL_CopyUse * copies,
+    GDEFSSQL_Sb * total, GDEFSSQL_Sb * page);
 
 #endif /* GHOTI_IO_GDEFSSQL_SRC_SQL_INTERNAL_H */

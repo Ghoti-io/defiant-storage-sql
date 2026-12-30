@@ -223,6 +223,16 @@ typedef struct GDEFSSQL_Dialect {
   /** The most tables one SELECT may join: 0 for no limit, else at least 16.
    * A statement that needs more is refused. */
   size_t max_joins;
+
+  /* ---- saved language copies ---------------------------------------------- */
+
+  /**
+   * Written after the value column of a saved language copy's index so that it
+   * keeps no value first, the order the sort reads it in, e.g. ` NULLS FIRST`
+   * (Postgres). NULL or empty: the engine sorts no value first already
+   * (SQLite). No byte of `[a-z0-9_]`.
+   */
+  const char * index_nulls_first;
 } GDEFSSQL_Dialect;
 
 /**

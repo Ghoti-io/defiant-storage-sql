@@ -36,6 +36,7 @@
 #include "compile_internal.h"
 
 #include <ghoti.io/cutil/allocator.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct GDEFSSQL_Ready {
@@ -2283,6 +2284,177 @@ static GDEFSTOR_Result tno_of(Cx * c, const GDEFSTOR_Type * t, uint32_t * out) {
   return rc;
 }
 
+typedef struct CopyHit {
+  uint32_t tno;
+  GDEFSTOR_ModelCopy m; /* its strings from the backend's allocator */
+} CopyHit;
+
+/* The catalog's readers, with the copies below. */
+static void copy_hits_free(const GDEFSTOR_Allocator * alloc, CopyHit * v,
+    size_t n);
+static GDEFSTOR_Result load_copies(Cx * c, uint32_t tno, CopyHit ** out,
+    size_t * out_n);
+static GDEFSTOR_Result visit_tags(Cx * c, uint32_t tno,
+    const GDEFSTOR_ModelCopyVisitor * visitor);
+
+/* Whether a saved language copy would hold some field of @p t. */
+static int has_copied(const GDEFSTOR_Type * t) {
+  size_t i;
+  size_t n = gdefstor_type_field_count(t);
+  for (i = 0; i < n; i++) {
+    GDEFSTOR_FieldInfo f;
+    memset(&f, 0, sizeof f);
+    f.size = sizeof f;
+    if (gdefstor_type_field(t, i, &f) == GDEFSTOR_OK &&
+        f.type != GDEFSTOR_FIELD_GROUP && !f.retired &&
+        (f.flags & (GDEFSTOR_FIELD_TRANSLATABLE | GDEFSTOR_FIELD_INDEXED |
+                       GDEFSTOR_FIELD_PERSONAL)) ==
+            (GDEFSTOR_FIELD_TRANSLATABLE | GDEFSTOR_FIELD_INDEXED)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* The languages of a query's order that a type has. */
+typedef struct Spoken {
+  const GDEFSTOR_QueryLanguage * order;
+  size_t count;
+  GDEFSTOR_ModelCopyTag tags[GDEFSTOR_QUERY_MAX_LANGUAGES];
+  size_t ntags;
+} Spoken;
+
+static GDEFSTOR_Result spoken_tag(void * ctx, const char * type,
+    size_t type_len, const GDEFSTOR_ModelCopyTag * tag) {
+  Spoken * s = (Spoken *)ctx;
+  size_t i;
+  (void)type;
+  (void)type_len;
+  for (i = 0; i < s->count && s->ntags < GDEFSTOR_QUERY_MAX_LANGUAGES; i++) {
+    if (s->order[i].len == tag->language_len &&
+        memcmp(s->order[i].tag, tag->language, tag->language_len) == 0) {
+      s->tags[s->ntags] = *tag;
+      s->tags[s->ntags].language = s->order[i].tag;
+      s->ntags += 1;
+      break;
+    }
+  }
+  return GDEFSTOR_OK;
+}
+
+/* Whether @p chain, tags joined by commas, is exactly @p order. */
+static int chain_is(const char * chain, size_t len,
+    const GDEFSTOR_QueryLanguage * order, size_t count) {
+  size_t at = 0;
+  size_t i;
+  for (i = 0; i < count; i++) {
+    if (i > 0) {
+      if (at >= len || chain[at] != ',') {
+        return 0;
+      }
+      at += 1;
+    }
+    if (len - at < order[i].len ||
+        memcmp(chain + at, order[i].tag, order[i].len) != 0) {
+      return 0;
+    }
+    at += order[i].len;
+  }
+  return at == len;
+}
+
+/*
+ * What a query of @p order reads for type number @p tno: chosen from the
+ * catalog as the statement's own transaction sees it, so a copy that is ready
+ * here holds every record the statement sees. @p fields receives SAVED's text,
+ * to free with the backend's allocator once the statement is compiled.
+ */
+static GDEFSTOR_Result copy_choice(Cx * c, const GDEFSTOR_Type * type,
+    uint32_t tno, const GDEFSTOR_QueryLanguage * order, size_t count,
+    GDEFSSQL_CopyUse * use, char ** fields) {
+  GDEFSTOR_QueryLanguage chain[GDEFSTOR_QUERY_MAX_LANGUAGES];
+  GDEFSTOR_ModelCopyVisitor v;
+  Spoken spoken;
+  CopyHit * hits = NULL;
+  size_t n = 0;
+  size_t i;
+  size_t m;
+  GDEFSTOR_Result rc;
+  if (count == 0 || count > GDEFSTOR_QUERY_MAX_LANGUAGES || !has_copied(type)) {
+    return GDEFSTOR_OK;
+  }
+  memset(&spoken, 0, sizeof spoken);
+  spoken.order = order;
+  spoken.count = count;
+  memset(&v, 0, sizeof v);
+  v.ctx = &spoken;
+  v.tag = spoken_tag;
+  rc = visit_tags(c, tno, &v);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  m = gdefstor_model_copy_chain(order, count, spoken.tags, spoken.ntags,
+      chain);
+  if (m == 0) {
+    use->read = GDEFSSQL_COPY_SHARED;
+    return GDEFSTOR_OK;
+  }
+  rc = load_copies(c, tno, &hits, &n);
+  for (i = 0; rc == GDEFSTOR_OK && i < n; i++) {
+    const GDEFSTOR_ModelCopy * h = &hits[i].m;
+    if (h->ready && !h->dropped && chain_is(h->chain, h->chain_len, chain, m)) {
+      *fields = dup(c->b->alloc, (const uint8_t *)h->fields, h->fields_len);
+      if (*fields == NULL) {
+        rc = GDEFSTOR_ERR_OOM;
+        break;
+      }
+      use->read = GDEFSSQL_COPY_SAVED;
+      use->number = h->number;
+      use->fields = *fields;
+      use->fields_len = h->fields_len;
+      break;
+    }
+  }
+  copy_hits_free(c->b->alloc, hits, n);
+  return rc;
+}
+
+/* The choice for each of @p n types numbered @p tnos, and their texts. */
+typedef struct Choices {
+  GDEFSSQL_CopyUse * use;
+  char ** fields;
+  size_t n;
+} Choices;
+
+static void choices_free(Cx * c, Choices * ch) {
+  size_t i;
+  for (i = 0; ch->fields != NULL && i < ch->n; i++) {
+    gcu_allocator_free(c->b->alloc, ch->fields[i]);
+  }
+  gcu_allocator_free(c->b->alloc, ch->fields);
+  gcu_allocator_free(c->b->alloc, ch->use);
+}
+
+static GDEFSTOR_Result choices_load(Cx * c,
+    const GDEFSTOR_Type * const * types, const uint32_t * tnos, size_t n,
+    const GDEFSTOR_QueryLanguage * order, size_t count, Choices * ch) {
+  GDEFSTOR_Result rc = GDEFSTOR_OK;
+  size_t i;
+  memset(ch, 0, sizeof *ch);
+  ch->n = n;
+  ch->use = (GDEFSSQL_CopyUse *)gdefssql_mem0(c->b->alloc,
+      n * sizeof *ch->use);
+  ch->fields = (char **)gdefssql_mem0(c->b->alloc, n * sizeof *ch->fields);
+  if (ch->use == NULL || ch->fields == NULL) {
+    return GDEFSTOR_ERR_OOM;
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < n; i++) {
+    rc = copy_choice(c, types[i], tnos[i], order, count, &ch->use[i],
+        &ch->fields[i]);
+  }
+  return rc;
+}
+
 static GDEFSTOR_Result run_query(Cx * c, const GDEFSTOR_ModelPlan * plan,
     GDEFSTOR_ModelHits * out) {
   const GDEFSTOR_Allocator * alloc =
@@ -2297,9 +2469,20 @@ static GDEFSTOR_Result run_query(Cx * c, const GDEFSTOR_ModelPlan * plan,
   int64_t n = 0;
   size_t cap = 0;
   GDEFSTOR_Result rc = GDEFSTOR_OK;
+  Choices choices;
+  const GDEFSTOR_Type ** types;
+  memset(&choices, 0, sizeof choices);
   tnos = (uint32_t *)gdefssql_mem0(c->b->alloc, ntnos * sizeof *tnos);
-  if (tnos == NULL) {
+  types = (const GDEFSTOR_Type **)gdefssql_mem0(c->b->alloc,
+      ntnos * sizeof *types);
+  if (tnos == NULL || types == NULL) {
+    gcu_allocator_free(c->b->alloc, tnos);
+    gcu_allocator_free(c->b->alloc, (void *)types);
     return GDEFSTOR_ERR_OOM;
+  }
+  types[0] = plan->type;
+  for (i = 0; i < plan->exists_count; i++) {
+    types[i + 1] = plan->exists_types[i];
   }
   rc = tno_of(c, plan->type, &tnos[0]);
   for (i = 0; rc == GDEFSTOR_OK && i < plan->exists_count; i++) {
@@ -2308,8 +2491,12 @@ static GDEFSTOR_Result run_query(Cx * c, const GDEFSTOR_ModelPlan * plan,
   sb_open(&total, c);
   sb_open(&page, c);
   if (rc == GDEFSTOR_OK) {
-    rc = gdefssql_compile_plan(&c->b->d, c->qual, plan, tnos, ntnos, &total,
-        &page);
+    rc = choices_load(c, types, tnos, ntnos, plan->query->languages,
+        plan->query->language_count, &choices);
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefssql_compile_plan(&c->b->d, c->qual, plan, tnos, ntnos,
+        choices.use, &total, &page);
   }
   /* The total, over the same snapshot as the page. */
   if (rc == GDEFSTOR_OK) {
@@ -2392,6 +2579,8 @@ static GDEFSTOR_Result run_query(Cx * c, const GDEFSTOR_ModelPlan * plan,
   }
   gdefssql_sb_free(&total);
   gdefssql_sb_free(&page);
+  choices_free(c, &choices);
+  gcu_allocator_free(c->b->alloc, (void *)types);
   gcu_allocator_free(c->b->alloc, tnos);
   return rc;
 }
@@ -2568,6 +2757,7 @@ static GDEFSTOR_Result nested_row(const GDEFSTOR_Allocator * alloc, St * s,
 /* The one data statement of @p plan, over the read @p c holds. */
 static GDEFSTOR_Result run_nested(Cx * c, const GDEFSTOR_ModelNestedPlan * plan,
     GDEFSTOR_ModelNestedHits * out) {
+  Choices choices = {NULL, NULL, 0};
   const GDEFSTOR_Allocator * alloc =
       plan->alloc != NULL ? plan->alloc : gcu_allocator_default();
   GDEFSSQL_NestedSlot * slots = NULL;
@@ -2588,8 +2778,12 @@ static GDEFSTOR_Result run_nested(Cx * c, const GDEFSTOR_ModelNestedPlan * plan,
   }
   sb_open(&sb, c);
   if (rc == GDEFSTOR_OK) {
+    rc = choices_load(c, plan->types, tnos, plan->type_count,
+        plan->query->languages, plan->query->language_count, &choices);
+  }
+  if (rc == GDEFSTOR_OK) {
     rc = gdefssql_compile_nested(&c->b->d, c->qual, plan, tnos,
-        plan->type_count, &sb, &slots);
+        plan->type_count, choices.use, &sb, &slots);
   }
   if (rc == GDEFSTOR_OK) {
     rc = gdefssql_st_open(c, &sb, &s);
@@ -2604,6 +2798,7 @@ static GDEFSTOR_Result run_nested(Cx * c, const GDEFSTOR_ModelNestedPlan * plan,
   }
   gcu_allocator_free(sb.alloc, slots);
   gdefssql_sb_free(&sb);
+  choices_free(c, &choices);
   gcu_allocator_free(c->b->alloc, tnos);
   return rc;
 }
@@ -2719,6 +2914,1015 @@ static GDEFSTOR_Result delete_all(Cx * c, const char * table) {
   gdefssql_sb_table(&sb, table);
   rc = gdefssql_cx_run(c, &sb);
   gdefssql_sb_free(&sb);
+  return rc;
+}
+
+/* ---- saved language copies ----------------------------------------------- */
+
+/* dss_copy, a row read: a copy and its type. */
+static void copy_hits_free(const GDEFSTOR_Allocator * alloc, CopyHit * v,
+    size_t n) {
+  size_t i;
+  for (i = 0; i < n; i++) {
+    gcu_allocator_free(alloc, (char *)v[i].m.type);
+    gcu_allocator_free(alloc, (char *)v[i].m.chain);
+    gcu_allocator_free(alloc, (char *)v[i].m.fields);
+  }
+  gcu_allocator_free(alloc, v);
+}
+
+/* " FROM <table> a0 JOIN dss_type a1 ON a1.tno = a0.tno" */
+static void from_typed(Sb * sb, const char * table) {
+  from(sb, table);
+  gdefssql_sb_kw(sb, " JOIN ");
+  gdefssql_sb_table(sb, "dss_type");
+  gdefssql_sb_kw(sb, " ");
+  gdefssql_sb_ident(sb, "a1");
+  gdefssql_sb_kw(sb, " ON ");
+  gdefssql_sb_col(sb, "a1", "tno");
+  gdefssql_sb_kw(sb, " = ");
+  gdefssql_sb_col(sb, "a0", "tno");
+}
+
+/* A TEXT column of the statement's row, duplicated. */
+static GDEFSTOR_Result st_dup(Cx * c, St * s, unsigned at, const char ** out,
+    size_t * out_len) {
+  const uint8_t * p = NULL;
+  size_t n = 0;
+  GDEFSTOR_Result rc = gdefssql_st_bytes(s, at, GDEFSSQL_DATUM_TEXT, &p, &n,
+      NULL);
+  if (rc == GDEFSTOR_OK) {
+    *out = dup(c->b->alloc, p, n);
+    *out_len = n;
+    rc = *out == NULL ? GDEFSTOR_ERR_OOM : GDEFSTOR_OK;
+  }
+  return rc;
+}
+
+/* The copies of type @p tno, of every type when it is 0, by (tno, cno). */
+static GDEFSTOR_Result load_copies(Cx * c, uint32_t tno, CopyHit ** out,
+    size_t * out_n) {
+  Sb sb;
+  St s;
+  GDEFSSQL_Datum t = dint(tno);
+  CopyHit * v = NULL;
+  size_t n = 0;
+  size_t cap = 0;
+  int row = 0;
+  GDEFSTOR_Result rc;
+  *out = NULL;
+  *out_n = 0;
+  sb_open(&sb, c);
+  gdefssql_sb_kw(&sb, "SELECT ");
+  gdefssql_sb_col(&sb, "a1", "name");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "tno");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "cno");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "chain");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "cols");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "cursor");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "ready");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "dropped");
+  from_typed(&sb, "dss_copy");
+  if (tno != 0) {
+    where_eq(&sb, " WHERE ", "tno", &t);
+  }
+  gdefssql_sb_kw(&sb, " ORDER BY ");
+  gdefssql_sb_col(&sb, "a0", "tno");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "cno");
+  rc = gdefssql_st_open(c, &sb, &s);
+  while (rc == GDEFSTOR_OK) {
+    int64_t k[5];
+    static const unsigned at[5] = {1, 2, 5, 6, 7};
+    CopyHit * h;
+    unsigned i;
+    rc = gdefssql_st_step(&s, &row);
+    if (rc != GDEFSTOR_OK || !row) {
+      break;
+    }
+    if (n == cap) {
+      size_t grown = cap == 0 ? 8 : cap * 2;
+      CopyHit * next = (CopyHit *)gcu_allocator_realloc(c->b->alloc, v,
+          grown * sizeof *next);
+      if (next == NULL) {
+        rc = GDEFSTOR_ERR_OOM;
+        break;
+      }
+      v = next;
+      cap = grown;
+    }
+    h = &v[n];
+    memset(h, 0, sizeof *h);
+    n += 1;
+    for (i = 0; rc == GDEFSTOR_OK && i < 5; i++) {
+      rc = gdefssql_st_int(&s, at[i], &k[i], NULL);
+    }
+    if (rc == GDEFSTOR_OK && (k[0] <= 0 || k[0] > (int64_t)UINT32_MAX ||
+                                 k[1] <= 0 || k[2] < 0)) {
+      rc = GDEFSTOR_ERR_CORRUPT;
+    }
+    if (rc == GDEFSTOR_OK) {
+      h->tno = (uint32_t)k[0];
+      h->m.number = (uint64_t)k[1];
+      h->m.cursor = (uint64_t)k[2];
+      h->m.ready = k[3] != 0;
+      h->m.dropped = k[4] != 0;
+      rc = st_dup(c, &s, 0, &h->m.type, &h->m.type_len);
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = st_dup(c, &s, 3, &h->m.chain, &h->m.chain_len);
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = st_dup(c, &s, 4, &h->m.fields, &h->m.fields_len);
+    }
+  }
+  gdefssql_st_close(&s);
+  gdefssql_sb_free(&sb);
+  if (rc != GDEFSTOR_OK) {
+    copy_hits_free(c->b->alloc, v, n);
+    return rc;
+  }
+  *out = v;
+  *out_n = n;
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result visit_wanted(Cx * c,
+    const GDEFSTOR_ModelCopyVisitor * visitor) {
+  Sb sb;
+  St s;
+  int row = 0;
+  GDEFSTOR_Result rc;
+  sb_open(&sb, c);
+  gdefssql_sb_kw(&sb, "SELECT ");
+  gdefssql_sb_col(&sb, "a0", "chain");
+  from(&sb, "dss_copywant");
+  gdefssql_sb_kw(&sb, " ORDER BY ");
+  gdefssql_sb_col(&sb, "a0", "chain");
+  rc = gdefssql_st_open(c, &sb, &s);
+  while (rc == GDEFSTOR_OK) {
+    const uint8_t * p = NULL;
+    size_t n = 0;
+    rc = gdefssql_st_step(&s, &row);
+    if (rc != GDEFSTOR_OK || !row) {
+      break;
+    }
+    rc = gdefssql_st_bytes(&s, 0, GDEFSSQL_DATUM_TEXT, &p, &n, NULL);
+    if (rc == GDEFSTOR_OK) {
+      rc = visitor->wanted(visitor->ctx, p == NULL ? "" : (const char *)p, n);
+    }
+  }
+  gdefssql_st_close(&s);
+  gdefssql_sb_free(&sb);
+  return rc;
+}
+
+/* The languages of type @p tno, of every type when it is 0. */
+static GDEFSTOR_Result visit_tags(Cx * c, uint32_t tno,
+    const GDEFSTOR_ModelCopyVisitor * visitor) {
+  Sb sb;
+  St s;
+  GDEFSSQL_Datum t = dint(tno);
+  int row = 0;
+  GDEFSTOR_Result rc;
+  sb_open(&sb, c);
+  gdefssql_sb_kw(&sb, "SELECT ");
+  gdefssql_sb_col(&sb, "a1", "name");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "lang");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "translated");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "source");
+  from_typed(&sb, "dss_copylang");
+  if (tno != 0) {
+    where_eq(&sb, " WHERE ", "tno", &t);
+  }
+  gdefssql_sb_kw(&sb, " ORDER BY ");
+  gdefssql_sb_col(&sb, "a0", "tno");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "lang");
+  rc = gdefssql_st_open(c, &sb, &s);
+  while (rc == GDEFSTOR_OK) {
+    const uint8_t * name = NULL;
+    const uint8_t * lang = NULL;
+    size_t name_len = 0;
+    size_t lang_len = 0;
+    int64_t translated = 0;
+    int64_t source = 0;
+    rc = gdefssql_st_step(&s, &row);
+    if (rc != GDEFSTOR_OK || !row) {
+      break;
+    }
+    rc = gdefssql_st_bytes(&s, 0, GDEFSSQL_DATUM_TEXT, &name, &name_len, NULL);
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_int(&s, 2, &translated, NULL);
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_int(&s, 3, &source, NULL);
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_bytes(&s, 1, GDEFSSQL_DATUM_TEXT, &lang, &lang_len,
+          NULL);
+    }
+    if (rc == GDEFSTOR_OK) {
+      GDEFSTOR_ModelCopyTag tag;
+      memset(&tag, 0, sizeof tag);
+      tag.language = lang == NULL ? "" : (const char *)lang;
+      tag.language_len = lang_len;
+      tag.translated = translated != 0;
+      tag.source = source != 0;
+      rc = visitor->tag(visitor->ctx,
+          name == NULL ? "" : (const char *)name, name_len, &tag);
+    }
+  }
+  gdefssql_st_close(&s);
+  gdefssql_sb_free(&sb);
+  return rc;
+}
+
+static GDEFSTOR_Result m_copy_load(void * ctx, void * txn, const char * tenant,
+    size_t tenant_len, const char * type, size_t type_len,
+    const GDEFSTOR_ModelCopyVisitor * visitor) {
+  Back * b = (Back *)ctx;
+  Rd r;
+  CopyHit * v = NULL;
+  size_t n = 0;
+  size_t i;
+  uint32_t tno = 0;
+  GDEFSTOR_Result rc;
+  if (visitor == NULL || visitor->wanted == NULL || visitor->tag == NULL ||
+      visitor->copy == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  rc = rd_open(b, (Txn *)txn, tenant, tenant_len, &r);
+  if (rc != GDEFSTOR_OK || r.empty) {
+    return rc;
+  }
+  rc = visit_wanted(r.c, visitor);
+  if (rc == GDEFSTOR_OK && type_len != 0) {
+    rc = gdefssql_type_number(r.c, type, type_len, &tno);
+  }
+  /* A type never declared has no language and no copy. */
+  if (rc == GDEFSTOR_OK && (type_len == 0 || tno != 0)) {
+    rc = visit_tags(r.c, tno, visitor);
+    if (rc == GDEFSTOR_OK) {
+      rc = load_copies(r.c, tno, &v, &n);
+    }
+    for (i = 0; rc == GDEFSTOR_OK && i < n; i++) {
+      rc = visitor->copy(visitor->ctx, &v[i].m);
+    }
+    copy_hits_free(b->alloc, v, n);
+  }
+  return rd_close(&r, rc);
+}
+
+static GDEFSTOR_Result m_copy_want(void * ctx, void * txn,
+    const GDEFSTOR_ModelText * chains, size_t count) {
+  Txn * x = (Txn *)txn;
+  size_t i;
+  GDEFSTOR_Result rc;
+  (void)ctx;
+  if (x == NULL || (chains == NULL && count != 0)) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  rc = delete_all(&x->cx, "dss_copywant");
+  for (i = 0; rc == GDEFSTOR_OK && i < count; i++) {
+    Kv kv[1];
+    kv[0].col = "chain";
+    kv[0].v = dbytes(GDEFSSQL_DATUM_TEXT, chains[i].text, chains[i].len);
+    rc = insert(&x->cx, "dss_copywant", kv, 1);
+  }
+  return rc;
+}
+
+/* Set the flags given on language @p lang of type @p tno: never clear one. */
+static GDEFSTOR_Result tag_row(Cx * c, uint32_t tno, const char * lang,
+    size_t lang_len, int translated, int source) {
+  Sb sb;
+  St s;
+  GDEFSSQL_Datum t = dint(tno);
+  GDEFSSQL_Datum l = dbytes(GDEFSSQL_DATUM_TEXT, lang, lang_len);
+  int row = 0;
+  int64_t had_translated = 0;
+  int64_t had_source = 0;
+  GDEFSTOR_Result rc;
+  sb_open(&sb, c);
+  gdefssql_sb_kw(&sb, "SELECT ");
+  gdefssql_sb_col(&sb, "a0", "translated");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "source");
+  from(&sb, "dss_copylang");
+  where_eq(&sb, " WHERE ", "tno", &t);
+  where_eq(&sb, " AND ", "lang", &l);
+  rc = gdefssql_st_open(c, &sb, &s);
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefssql_st_step(&s, &row);
+  }
+  if (rc == GDEFSTOR_OK && row) {
+    rc = gdefssql_st_int(&s, 0, &had_translated, NULL);
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_int(&s, 1, &had_source, NULL);
+    }
+  }
+  gdefssql_st_close(&s);
+  gdefssql_sb_free(&sb);
+  if (rc == GDEFSTOR_OK && (!row || (translated && had_translated == 0) ||
+                              (source && had_source == 0))) {
+    Kv kv[4];
+    kv[0].col = "tno";
+    kv[0].v = t;
+    kv[1].col = "lang";
+    kv[1].v = l;
+    kv[2].col = "translated";
+    kv[2].v = dint(translated || had_translated != 0);
+    kv[3].col = "source";
+    kv[3].v = dint(source || had_source != 0);
+    rc = upsert(c, "dss_copylang", kv, 4, 2);
+  }
+  return rc;
+}
+
+/* The number of a type a copy operation names, which was declared. */
+static GDEFSTOR_Result copy_tno(Cx * c, const char * type, size_t type_len,
+    uint32_t * out) {
+  GDEFSTOR_Result rc = gdefssql_type_number(c, type, type_len, out);
+  if (rc == GDEFSTOR_OK && *out == 0) {
+    rc = GDEFSTOR_ERR_INTERNAL;
+  }
+  return rc;
+}
+
+static GDEFSTOR_Result m_copy_tag(void * ctx, void * txn, const char * type,
+    size_t type_len, const GDEFSTOR_ModelCopyTag * tag) {
+  Txn * x = (Txn *)txn;
+  uint32_t tno = 0;
+  GDEFSTOR_Result rc;
+  (void)ctx;
+  if (x == NULL || tag == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  rc = copy_tno(&x->cx, type, type_len, &tno);
+  if (rc == GDEFSTOR_OK) {
+    rc = tag_row(&x->cx, tno, tag->language, tag->language_len,
+        tag->translated != 0, tag->source != 0);
+  }
+  return rc;
+}
+
+static GDEFSTOR_Result m_copy_number(void * ctx, void * txn,
+    uint64_t * out_number) {
+  Txn * x = (Txn *)txn;
+  (void)ctx;
+  if (x == NULL || out_number == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  return gdefssql_cx_counter(&x->cx, GDEFSSQL_COUNTER_COPY, out_number);
+}
+
+static GDEFSTOR_Result m_copy_put(void * ctx, void * txn,
+    const GDEFSTOR_ModelCopy * copy) {
+  Txn * x = (Txn *)txn;
+  uint32_t tno = 0;
+  GDEFSTOR_Result rc;
+  (void)ctx;
+  if (x == NULL || copy == NULL || !fits(copy->number) ||
+      !fits(copy->cursor)) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  rc = copy_tno(&x->cx, copy->type, copy->type_len, &tno);
+  if (rc == GDEFSTOR_OK) {
+    Kv kv[7];
+    kv[0].col = "tno";
+    kv[0].v = dint(tno);
+    kv[1].col = "cno";
+    kv[1].v = dint((int64_t)copy->number);
+    kv[2].col = "chain";
+    kv[2].v = dbytes(GDEFSSQL_DATUM_TEXT, copy->chain, copy->chain_len);
+    kv[3].col = "cols";
+    kv[3].v = dbytes(GDEFSSQL_DATUM_TEXT, copy->fields, copy->fields_len);
+    kv[4].col = "cursor";
+    kv[4].v = dint((int64_t)copy->cursor);
+    kv[5].col = "ready";
+    kv[5].v = dint(copy->ready != 0);
+    kv[6].col = "dropped";
+    kv[6].v = dint(copy->dropped != 0);
+    rc = upsert(&x->cx, "dss_copy", kv, 7, 2);
+  }
+  return rc;
+}
+
+/* DELETE FROM <table> WHERE cno = ? AND ent <op> ? */
+static GDEFSTOR_Result delete_rows(Cx * c, const char * table, uint64_t number,
+    const char * op, uint64_t ent) {
+  Sb sb;
+  GDEFSSQL_Datum n = dint((int64_t)number);
+  GDEFSSQL_Datum e = dint((int64_t)ent);
+  GDEFSTOR_Result rc;
+  sb_open(&sb, c);
+  gdefssql_sb_kw(&sb, "DELETE FROM ");
+  gdefssql_sb_table(&sb, table);
+  bare_eq(&sb, " WHERE ", "cno", &n);
+  gdefssql_sb_kw(&sb, " AND ");
+  gdefssql_sb_ident(&sb, "ent");
+  gdefssql_sb_kw(&sb, op);
+  gdefssql_sb_param(&sb, &e);
+  rc = gdefssql_cx_run(c, &sb);
+  gdefssql_sb_free(&sb);
+  return rc;
+}
+
+static GDEFSTOR_Result m_copy_remove(void * ctx, void * txn, const char * type,
+    size_t type_len, uint64_t number) {
+  Txn * x = (Txn *)txn;
+  uint32_t tno = 0;
+  GDEFSTOR_Result rc;
+  (void)ctx;
+  if (x == NULL || !fits(number)) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  rc = copy_tno(&x->cx, type, type_len, &tno);
+  if (rc == GDEFSTOR_OK) {
+    Sb sb;
+    GDEFSSQL_Datum t = dint(tno);
+    GDEFSSQL_Datum n = dint((int64_t)number);
+    sb_open(&sb, &x->cx);
+    gdefssql_sb_kw(&sb, "DELETE FROM ");
+    gdefssql_sb_table(&sb, "dss_copy");
+    bare_eq(&sb, " WHERE ", "tno", &t);
+    bare_eq(&sb, " AND ", "cno", &n);
+    rc = gdefssql_cx_run(&x->cx, &sb);
+    gdefssql_sb_free(&sb);
+  }
+  return rc;
+}
+
+/* A growing array of row numbers. */
+typedef struct Rids {
+  uint64_t * v;
+  size_t n;
+  size_t cap;
+} Rids;
+
+static GDEFSTOR_Result rids_add(Cx * c, Rids * r, uint64_t rid) {
+  if (r->n == r->cap) {
+    size_t grown = r->cap == 0 ? 64 : r->cap * 2;
+    uint64_t * next = (uint64_t *)gcu_allocator_realloc(c->b->alloc, r->v,
+        grown * sizeof *next);
+    if (next == NULL) {
+      return GDEFSTOR_ERR_OOM;
+    }
+    r->v = next;
+    r->cap = grown;
+  }
+  r->v[r->n++] = rid;
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result m_copy_records(void * ctx, void * txn,
+    const char * type, size_t type_len, uint64_t after, size_t max,
+    const GDEFSTOR_ModelVisitor * visitor) {
+  Txn * x = (Txn *)txn;
+  Rids r;
+  uint32_t tno = 0;
+  size_t i;
+  GDEFSTOR_Result rc;
+  (void)ctx;
+  if (x == NULL || visitor == NULL || !fits(after)) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  memset(&r, 0, sizeof r);
+  rc = copy_tno(&x->cx, type, type_len, &tno);
+  if (rc == GDEFSTOR_OK) {
+    Sb sb;
+    St s;
+    char t[GDEFSSQL_NAME_CAP];
+    GDEFSSQL_Datum zero = dint(0);
+    GDEFSSQL_Datum from_rid = dint((int64_t)after);
+    int row = 0;
+    sb_open(&sb, &x->cx);
+    gdefssql_sb_kw(&sb, "SELECT ");
+    gdefssql_sb_col(&sb, "a0", "rid");
+    gdefssql_name_table(t, tno, GDEFSSQL_ROLE_ENTITY, 0);
+    from(&sb, t);
+    gdefssql_sb_kw(&sb, " WHERE ");
+    gdefssql_sb_col(&sb, "a0", "rev");
+    gdefssql_sb_kw(&sb, " > ");
+    gdefssql_sb_param(&sb, &zero);
+    gdefssql_sb_kw(&sb, " AND ");
+    gdefssql_sb_col(&sb, "a0", "rid");
+    gdefssql_sb_kw(&sb, " > ");
+    gdefssql_sb_param(&sb, &from_rid);
+    gdefssql_sb_kw(&sb, " ORDER BY ");
+    gdefssql_sb_col(&sb, "a0", "rid");
+    gdefssql_sb_kw(&sb, " LIMIT ");
+    gdefssql_sb_int(&sb, fits(max) ? (int64_t)max : INT64_MAX);
+    gdefssql_sb_kw(&sb, " OFFSET ");
+    gdefssql_sb_int(&sb, 0);
+    rc = gdefssql_st_open(&x->cx, &sb, &s);
+    while (rc == GDEFSTOR_OK) {
+      int64_t rid = 0;
+      rc = gdefssql_st_step(&s, &row);
+      if (rc != GDEFSTOR_OK || !row) {
+        break;
+      }
+      rc = gdefssql_st_int(&s, 0, &rid, NULL);
+      if (rc == GDEFSTOR_OK) {
+        rc = rids_add(&x->cx, &r, (uint64_t)rid);
+      }
+    }
+    gdefssql_st_close(&s);
+    gdefssql_sb_free(&sb);
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < r.n; i++) {
+    rc = visit_entities(&x->cx, tno, r.v[i], visitor);
+  }
+  gcu_allocator_free(x->b->alloc, r.v);
+  return rc;
+}
+
+/* Whether column @p col of group @p grp has a copy column, of type
+ * *out_type. */
+static int copy_column(const GDEFSSQL_Cat * cat, uint32_t grp, uint32_t col,
+    int * out_type) {
+  size_t i;
+  for (i = 0; i < cat->nrows; i++) {
+    const GDEFSSQL_CatRow * r = &cat->rows[i];
+    if (r->role == GDEFSSQL_ROLE_COPY_VALUE && r->grp == grp &&
+        r->col == col) {
+      *out_type = r->kind;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Insert one row of a copy into its group's copy table. */
+static GDEFSTOR_Result insert_copy_row(Cx * c, uint32_t tno,
+    const GDEFSSQL_Cat * cat, uint64_t row, const GDEFSTOR_ModelCopyRow * r) {
+  size_t cap = 3 + 2 * r->value_count;
+  Kv * kv;
+  char (*names)[GDEFSSQL_NAME_CAP];
+  uint8_t ** folds;
+  size_t n = 0;
+  size_t k;
+  GDEFSTOR_Result rc = GDEFSTOR_OK;
+  char t[GDEFSSQL_NAME_CAP];
+  if (!fits(r->number) || !fits(r->item) || r->item == 0 ||
+      (r->values == NULL && r->value_count != 0)) {
+    return GDEFSTOR_ERR_INTERNAL;
+  }
+  kv = (Kv *)gdefssql_mem0(c->b->alloc, cap * sizeof *kv);
+  names = (char (*)[GDEFSSQL_NAME_CAP])gdefssql_mem0(c->b->alloc,
+      cap * sizeof *names);
+  folds = (uint8_t **)gdefssql_mem0(c->b->alloc,
+      (r->value_count + 1) * sizeof *folds);
+  if (kv == NULL || names == NULL || folds == NULL) {
+    rc = GDEFSTOR_ERR_OOM;
+  } else {
+    kv[n].col = "cno";
+    kv[n++].v = dint((int64_t)r->number);
+    kv[n].col = "ent";
+    kv[n++].v = dint((int64_t)row);
+    kv[n].col = "item";
+    kv[n++].v = dint((int64_t)r->item);
+  }
+  for (k = 0; rc == GDEFSTOR_OK && k < r->value_count; k++) {
+    const GDEFSTOR_Value * v = &r->values[k];
+    int type = 0;
+    if (v->type == 0) {
+      continue;
+    }
+    if (!copy_column(cat, r->group, (uint32_t)k, &type) || type != v->type ||
+        (v->bytes == NULL && v->len != 0)) {
+      rc = GDEFSTOR_ERR_INTERNAL;
+      break;
+    }
+    gdefssql_name_column(names[n], (uint32_t)k, GDEFSSQL_COLUMN_VALUE);
+    kv[n].col = names[n];
+    gdefssql_value_datum(v, &kv[n].v);
+    n += 1;
+    if (gdefssql_has_folded(type, 0)) {
+      size_t len = 0;
+      rc = gdefstor_text_fold(c->b->alloc, v->bytes, v->len, &folds[k], &len);
+      if (rc == GDEFSTOR_OK) {
+        gdefssql_name_column(names[n], (uint32_t)k, GDEFSSQL_COLUMN_FOLDED);
+        kv[n].col = names[n];
+        kv[n].v = dbytes(GDEFSSQL_DATUM_TEXT, folds[k], len);
+        n += 1;
+      }
+    }
+  }
+  if (rc == GDEFSTOR_OK) {
+    gdefssql_name_table(t, tno, GDEFSSQL_ROLE_COPY, r->group);
+    rc = insert(c, t, kv, n);
+  }
+  for (k = 0; folds != NULL && k < r->value_count; k++) {
+    gcu_allocator_free(c->b->alloc, folds[k]);
+  }
+  gcu_allocator_free(c->b->alloc, folds);
+  gcu_allocator_free(c->b->alloc, names);
+  gcu_allocator_free(c->b->alloc, kv);
+  return rc;
+}
+
+static GDEFSTOR_Result m_copy_write(void * ctx, void * txn,
+    const GDEFSTOR_Type * type, uint64_t row, const uint64_t * numbers,
+    size_t number_count, const GDEFSTOR_ModelCopyRow * rows,
+    size_t row_count) {
+  Txn * x = (Txn *)txn;
+  const char * name = NULL;
+  size_t name_len = 0;
+  uint32_t tno = 0;
+  GDEFSSQL_Cat cat;
+  size_t i;
+  size_t k;
+  GDEFSTOR_Result rc;
+  (void)ctx;
+  if (x == NULL || type == NULL || !fits(row) ||
+      (numbers == NULL && number_count != 0) ||
+      (rows == NULL && row_count != 0) ||
+      gdefstor_type_name(type, &name, &name_len) != GDEFSTOR_OK) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  rc = copy_tno(&x->cx, name, name_len, &tno);
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefssql_cat_load(&x->cx, tno, &cat);
+  }
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < cat.nrows; i++) {
+    char t[GDEFSSQL_NAME_CAP];
+    if (cat.rows[i].role != GDEFSSQL_ROLE_COPY) {
+      continue;
+    }
+    gdefssql_name_table(t, tno, GDEFSSQL_ROLE_COPY, cat.rows[i].grp);
+    for (k = 0; rc == GDEFSTOR_OK && k < number_count; k++) {
+      rc = delete_rows(&x->cx, t, numbers[k], " = ", row);
+    }
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < row_count; i++) {
+    rc = insert_copy_row(&x->cx, tno, &cat, row, &rows[i]);
+  }
+  gdefssql_cat_free(&cat);
+  return rc;
+}
+
+/* The entity rows copy table @p table holds of copy @p number, the first
+ * @p max + 1 of them by row, added to @p out (an entity's rows are together). */
+static GDEFSTOR_Result copy_entities(Cx * c, const char * table,
+    uint64_t number, size_t max, Rids * out) {
+  Sb sb;
+  St s;
+  GDEFSSQL_Datum n = dint((int64_t)number);
+  uint64_t last = 0;
+  size_t seen = 0;
+  int row = 0;
+  GDEFSTOR_Result rc;
+  sb_open(&sb, c);
+  gdefssql_sb_kw(&sb, "SELECT ");
+  gdefssql_sb_col(&sb, "a0", "ent");
+  from(&sb, table);
+  where_eq(&sb, " WHERE ", "cno", &n);
+  gdefssql_sb_kw(&sb, " ORDER BY ");
+  gdefssql_sb_col(&sb, "a0", "ent");
+  rc = gdefssql_st_open(c, &sb, &s);
+  while (rc == GDEFSTOR_OK && seen <= max) {
+    int64_t ent = 0;
+    rc = gdefssql_st_step(&s, &row);
+    if (rc != GDEFSTOR_OK || !row) {
+      break;
+    }
+    rc = gdefssql_st_int(&s, 0, &ent, NULL);
+    if (rc == GDEFSTOR_OK && ent <= 0) {
+      rc = GDEFSTOR_ERR_CORRUPT;
+    }
+    if (rc == GDEFSTOR_OK && (uint64_t)ent != last) {
+      last = (uint64_t)ent;
+      seen += 1;
+      rc = rids_add(c, out, last);
+    }
+  }
+  gdefssql_st_close(&s);
+  gdefssql_sb_free(&sb);
+  return rc;
+}
+
+static int rid_cmp(const void * a, const void * b) {
+  uint64_t x = *(const uint64_t *)a;
+  uint64_t y = *(const uint64_t *)b;
+  return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+static GDEFSTOR_Result m_copy_purge(void * ctx, void * txn,
+    const GDEFSTOR_Type * type, uint64_t number, size_t max,
+    size_t * out_purged, int * out_more) {
+  Txn * x = (Txn *)txn;
+  const char * name = NULL;
+  size_t name_len = 0;
+  uint32_t tno = 0;
+  GDEFSSQL_Cat cat;
+  Rids r;
+  size_t i;
+  size_t n = 0;
+  GDEFSTOR_Result rc;
+  (void)ctx;
+  if (x == NULL || type == NULL || out_purged == NULL || out_more == NULL ||
+      !fits(number) || max == 0 ||
+      gdefstor_type_name(type, &name, &name_len) != GDEFSTOR_OK) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  *out_purged = 0;
+  *out_more = 0;
+  memset(&r, 0, sizeof r);
+  rc = copy_tno(&x->cx, name, name_len, &tno);
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefssql_cat_load(&x->cx, tno, &cat);
+  }
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < cat.nrows; i++) {
+    char t[GDEFSSQL_NAME_CAP];
+    if (cat.rows[i].role != GDEFSSQL_ROLE_COPY) {
+      continue;
+    }
+    gdefssql_name_table(t, tno, GDEFSSQL_ROLE_COPY, cat.rows[i].grp);
+    rc = copy_entities(&x->cx, t, number, max, &r);
+  }
+  if (rc == GDEFSTOR_OK && r.n > 0) {
+    qsort(r.v, r.n, sizeof *r.v, rid_cmp);
+    for (i = 0; i < r.n; i++) {
+      if (n == 0 || r.v[n - 1] != r.v[i]) {
+        r.v[n++] = r.v[i];
+      }
+    }
+    *out_more = n > max;
+    *out_purged = n > max ? max : n;
+    for (i = 0; rc == GDEFSTOR_OK && i < cat.nrows; i++) {
+      char t[GDEFSSQL_NAME_CAP];
+      if (cat.rows[i].role != GDEFSSQL_ROLE_COPY) {
+        continue;
+      }
+      gdefssql_name_table(t, tno, GDEFSSQL_ROLE_COPY, cat.rows[i].grp);
+      rc = delete_rows(&x->cx, t, number, " <= ", r.v[*out_purged - 1]);
+    }
+  }
+  gdefssql_cat_free(&cat);
+  gcu_allocator_free(x->b->alloc, r.v);
+  return rc;
+}
+
+/* One column of a copy table. */
+typedef struct CopyCol {
+  uint32_t col;
+  int type;
+} CopyCol;
+
+/* The rows group @p grp's table holds of copy @p hit. */
+static GDEFSTOR_Result dump_copy_group(Cx * c, const CopyHit * hit,
+    const GDEFSSQL_Cat * cat, uint32_t grp,
+    const GDEFSTOR_ModelVisitor * visitor) {
+  Sb sb;
+  St s;
+  GDEFSSQL_Datum n = dint((int64_t)hit->m.number);
+  char t[GDEFSSQL_NAME_CAP];
+  CopyCol * cols;
+  GDEFSTOR_Value * vals;
+  size_t ncols = 0;
+  size_t width = 0;
+  size_t i;
+  int row = 0;
+  GDEFSTOR_Result rc;
+  cols = (CopyCol *)gdefssql_mem0(c->b->alloc, cat->nrows * sizeof *cols);
+  if (cols == NULL) {
+    return GDEFSTOR_ERR_OOM;
+  }
+  for (i = 0; i < cat->nrows; i++) {
+    const GDEFSSQL_CatRow * r = &cat->rows[i];
+    if (r->role == GDEFSSQL_ROLE_COPY_VALUE && r->grp == grp) {
+      cols[ncols].col = r->col;
+      cols[ncols++].type = r->kind;
+      if ((size_t)r->col + 1 > width) {
+        width = (size_t)r->col + 1;
+      }
+    }
+  }
+  vals = (GDEFSTOR_Value *)gdefssql_mem0(c->b->alloc, width * sizeof *vals);
+  if (vals == NULL) {
+    gcu_allocator_free(c->b->alloc, cols);
+    return GDEFSTOR_ERR_OOM;
+  }
+  sb_open(&sb, c);
+  gdefssql_sb_kw(&sb, "SELECT ");
+  gdefssql_sb_col(&sb, "a0", "ent");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "item");
+  for (i = 0; i < ncols; i++) {
+    char name[GDEFSSQL_NAME_CAP];
+    gdefssql_name_column(name, cols[i].col, GDEFSSQL_COLUMN_VALUE);
+    gdefssql_sb_kw(&sb, ", ");
+    gdefssql_sb_col(&sb, "a0", name);
+  }
+  gdefssql_name_table(t, hit->tno, GDEFSSQL_ROLE_COPY, grp);
+  from(&sb, t);
+  where_eq(&sb, " WHERE ", "cno", &n);
+  gdefssql_sb_kw(&sb, " ORDER BY ");
+  gdefssql_sb_col(&sb, "a0", "ent");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "item");
+  rc = gdefssql_st_open(c, &sb, &s);
+  while (rc == GDEFSTOR_OK) {
+    GDEFSTOR_ModelCopyRow out;
+    int64_t ent = 0;
+    int64_t item = 0;
+    rc = gdefssql_st_step(&s, &row);
+    if (rc != GDEFSTOR_OK || !row) {
+      break;
+    }
+    rc = gdefssql_st_int(&s, 0, &ent, NULL);
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_int(&s, 1, &item, NULL);
+    }
+    for (i = 0; rc == GDEFSTOR_OK && i < ncols; i++) {
+      GDEFSSQL_NestedSlot slot;
+      memset(&slot, 0, sizeof slot);
+      slot.type = cols[i].type;
+      rc = nested_value(&s, (unsigned)(2 + i), &slot, &vals[cols[i].col]);
+    }
+    if (rc == GDEFSTOR_OK) {
+      memset(&out, 0, sizeof out);
+      out.number = hit->m.number;
+      out.group = grp;
+      out.item = (uint64_t)item;
+      out.values = vals;
+      out.value_count = width;
+      rc = visitor->copy_row(visitor->ctx, &hit->m, (uint64_t)ent, &out);
+    }
+  }
+  gdefssql_st_close(&s);
+  gdefssql_sb_free(&sb);
+  gcu_allocator_free(c->b->alloc, vals);
+  gcu_allocator_free(c->b->alloc, cols);
+  return rc;
+}
+
+/* Every copy that is not dropped, each before its rows. */
+static GDEFSTOR_Result dump_copies(Cx * c,
+    const GDEFSTOR_ModelVisitor * visitor) {
+  CopyHit * v = NULL;
+  size_t n = 0;
+  size_t i;
+  size_t k;
+  GDEFSTOR_Result rc = load_copies(c, 0, &v, &n);
+  for (i = 0; rc == GDEFSTOR_OK && i < n; i++) {
+    GDEFSSQL_Cat cat;
+    if (v[i].m.dropped) {
+      continue;
+    }
+    if (visitor->copy != NULL) {
+      rc = visitor->copy(visitor->ctx, &v[i].m);
+    }
+    if (rc == GDEFSTOR_OK && visitor->copy_row != NULL) {
+      rc = gdefssql_cat_load(c, v[i].tno, &cat);
+      for (k = 0; rc == GDEFSTOR_OK && k < cat.nrows; k++) {
+        if (cat.rows[k].role == GDEFSSQL_ROLE_COPY) {
+          rc = dump_copy_group(c, &v[i], &cat, cat.rows[k].grp, visitor);
+        }
+      }
+      gdefssql_cat_free(&cat);
+    }
+  }
+  copy_hits_free(c->b->alloc, v, n);
+  return rc;
+}
+
+/* The languages of type @p tno again, from its revisions and each entity's
+ * source: a rebuild's. */
+static GDEFSTOR_Result rebuild_tags(Cx * c, uint32_t tno) {
+  typedef struct Tag {
+    char * lang;
+    size_t len;
+    int translated;
+    int source;
+  } Tag;
+  Tag * v = NULL;
+  size_t n = 0;
+  size_t cap = 0;
+  size_t i;
+  Sb sb;
+  St s;
+  char e[GDEFSSQL_NAME_CAP];
+  char r[GDEFSSQL_NAME_CAP];
+  int row = 0;
+  GDEFSTOR_Result rc;
+  gdefssql_name_table(e, tno, GDEFSSQL_ROLE_ENTITY, 0);
+  gdefssql_name_table(r, tno, GDEFSSQL_ROLE_REVISION, 0);
+  sb_open(&sb, c);
+  gdefssql_sb_kw(&sb, "SELECT ");
+  gdefssql_sb_col(&sb, "a0", "langs");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a1", "srclang");
+  from(&sb, r);
+  gdefssql_sb_kw(&sb, " JOIN ");
+  gdefssql_sb_table(&sb, e);
+  gdefssql_sb_kw(&sb, " ");
+  gdefssql_sb_ident(&sb, "a1");
+  gdefssql_sb_kw(&sb, " ON ");
+  gdefssql_sb_col(&sb, "a1", "rid");
+  gdefssql_sb_kw(&sb, " = ");
+  gdefssql_sb_col(&sb, "a0", "rid");
+  rc = gdefssql_st_open(c, &sb, &s);
+  while (rc == GDEFSTOR_OK) {
+    const uint8_t * langs = NULL;
+    const uint8_t * source = NULL;
+    size_t langs_len = 0;
+    size_t source_len = 0;
+    char * held = NULL;
+    size_t at = 0;
+    size_t k;
+    rc = gdefssql_st_step(&s, &row);
+    if (rc != GDEFSTOR_OK || !row) {
+      break;
+    }
+    rc = gdefssql_st_bytes(&s, 0, GDEFSSQL_DATUM_TEXT, &langs, &langs_len,
+        NULL);
+    if (rc == GDEFSTOR_OK) {
+      held = dup(c->b->alloc, langs, langs_len);
+      rc = held == NULL ? GDEFSTOR_ERR_OOM : GDEFSTOR_OK;
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefssql_st_bytes(&s, 1, GDEFSSQL_DATUM_TEXT, &source, &source_len,
+          NULL);
+    }
+    /* The source, then every language of the revision's list. */
+    for (k = 0; rc == GDEFSTOR_OK && k <= langs_len + 1; k++) {
+      const char * lang;
+      size_t len;
+      int is_source = k == 0;
+      if (is_source) {
+        lang = (const char *)source;
+        len = source_len;
+      } else {
+        size_t end = k - 1;
+        if (end != langs_len && held[end] != ',') {
+          continue;
+        }
+        lang = held + at;
+        len = end - at;
+        at = end + 1;
+        if (same(lang, len, (const char *)source, source_len)) {
+          continue;
+        }
+      }
+      if (len == 0) {
+        continue;
+      }
+      for (i = 0; i < n && !same(v[i].lang, v[i].len, lang, len); i++) {
+      }
+      if (i == n) {
+        if (n == cap) {
+          size_t grown = cap == 0 ? 8 : cap * 2;
+          Tag * next = (Tag *)gcu_allocator_realloc(c->b->alloc, v,
+              grown * sizeof *next);
+          if (next == NULL) {
+            rc = GDEFSTOR_ERR_OOM;
+            break;
+          }
+          v = next;
+          cap = grown;
+        }
+        memset(&v[n], 0, sizeof v[n]);
+        v[n].lang = dup(c->b->alloc, lang, len);
+        v[n].len = len;
+        if (v[n].lang == NULL) {
+          rc = GDEFSTOR_ERR_OOM;
+          break;
+        }
+        n += 1;
+      }
+      v[i].translated |= !is_source;
+      v[i].source |= is_source;
+    }
+    gcu_allocator_free(c->b->alloc, held);
+  }
+  gdefssql_st_close(&s);
+  gdefssql_sb_free(&sb);
+  for (i = 0; i < n; i++) {
+    if (rc == GDEFSTOR_OK) {
+      rc = tag_row(c, tno, v[i].lang, v[i].len, v[i].translated, v[i].source);
+    }
+    gcu_allocator_free(c->b->alloc, v[i].lang);
+  }
+  gcu_allocator_free(c->b->alloc, v);
   return rc;
 }
 
@@ -3013,6 +4217,12 @@ static GDEFSTOR_Result m_rebuild(void * ctx, void * txn) {
   for (i = 0; rc == GDEFSTOR_OK && i < n; i++) {
     rc = rebuild_type(&x->cx, tnos[i]);
   }
+  if (rc == GDEFSTOR_OK) {
+    rc = delete_all(&x->cx, "dss_copylang");
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < n; i++) {
+    rc = rebuild_tags(&x->cx, tnos[i]);
+  }
   gcu_allocator_free(x->b->alloc, tnos);
   return rc;
 }
@@ -3068,12 +4278,16 @@ static GDEFSTOR_Result m_dump(void * ctx, const char * tenant,
   int truth = which == GDEFSTOR_MODEL_TRUTH;
   GDEFSTOR_Result rc;
   if (visitor == NULL ||
-      (which != GDEFSTOR_MODEL_TRUTH && which != GDEFSTOR_MODEL_CURRENT)) {
+      (which != GDEFSTOR_MODEL_TRUTH && which != GDEFSTOR_MODEL_CURRENT &&
+          which != GDEFSTOR_MODEL_COPIES)) {
     return GDEFSTOR_ERR_INVALID;
   }
   rc = rd_open(b, NULL, tenant, tenant_len, &r);
   if (rc != GDEFSTOR_OK || r.empty) {
     return rc;
+  }
+  if (which == GDEFSTOR_MODEL_COPIES) {
+    return rd_close(&r, dump_copies(r.c, visitor));
   }
   if (truth) {
     int seen = 0;
@@ -4942,5 +6156,15 @@ GDEFSSQL_Result gdefssql_model_backend(const GDEFSSQL_Dialect * dialect,
   out->restore_counter = m_restore_counter;
   out->restore_outbox = m_restore_outbox;
   out->blind_put = m_blind_put;
+  out->copy_ctx = b;
+  out->copy_load = m_copy_load;
+  out->copy_want = m_copy_want;
+  out->copy_tag = m_copy_tag;
+  out->copy_number = m_copy_number;
+  out->copy_put = m_copy_put;
+  out->copy_remove = m_copy_remove;
+  out->copy_records = m_copy_records;
+  out->copy_write = m_copy_write;
+  out->copy_purge = m_copy_purge;
   return GDEFSSQL_OK;
 }

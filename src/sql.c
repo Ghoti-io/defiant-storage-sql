@@ -74,6 +74,10 @@ void gdefssql_name_table(char out[GDEFSSQL_NAME_CAP], uint32_t tno, int role,
   case GDEFSSQL_ROLE_BLIND:
     snprintf(out, GDEFSSQL_NAME_CAP, "t%lu_b", (unsigned long)tno);
     return;
+  case GDEFSSQL_ROLE_COPY:
+    snprintf(out, GDEFSSQL_NAME_CAP, "t%lu_l%lu", (unsigned long)tno,
+        (unsigned long)group);
+    return;
   default:
     /* Not a table: an empty name, which the builder refuses. */
     out[0] = '\0';
@@ -101,6 +105,11 @@ void gdefssql_name_index(char out[GDEFSSQL_NAME_CAP], uint32_t tno, int role,
   if (role == GDEFSSQL_ROLE_PAIR_INDEX) {
     snprintf(out, GDEFSSQL_NAME_CAP, "t%lu_p%lu_%lu", (unsigned long)tno,
         (unsigned long)(col >> 16), (unsigned long)(col & 0xffffu));
+    return;
+  }
+  if (role == GDEFSSQL_ROLE_COPY_INDEX) {
+    snprintf(out, GDEFSSQL_NAME_CAP, "t%lu_k%lu_%lu", (unsigned long)tno,
+        (unsigned long)group, (unsigned long)col);
     return;
   }
   snprintf(out, GDEFSSQL_NAME_CAP,
@@ -466,6 +475,7 @@ GDEFSSQL_Result gdefssql_dialect_check(const GDEFSSQL_Dialect * d) {
       (d->key_vacuum != NULL &&
           (!filled(d->key_vacuum) || !inert(d->key_vacuum))) ||
       (d->index_build != NULL && !inert(d->index_build)) ||
+      (d->index_nulls_first != NULL && !inert(d->index_nulls_first)) ||
       (d->text_position != NULL &&
           !gdefssql_name_ok(d->text_position, d->max_identifier)) ||
       (d->index_valid != NULL && d->index_drop == NULL) ||

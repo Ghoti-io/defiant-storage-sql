@@ -162,6 +162,54 @@ static void field_source(Qc * q, const Scope * owner, size_t at,
   }
   out->trans =
       !out->localized && (f->flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0;
+  out->fid = f->id;
+  out->copied =
+      out->trans && (f->flags & (GDEFSTOR_FIELD_INDEXED |
+                                    GDEFSTOR_FIELD_PERSONAL)) ==
+                        GDEFSTOR_FIELD_INDEXED;
+  /* No language of the order has a translation: what a filter or a sort reads
+   * is the shared row, as with no order at all. */
+  if (q->reads_copies && out->copied && owner->use != NULL &&
+      owner->use->read == GDEFSSQL_COPY_SHARED) {
+    out->nlang = 0;
+  }
+}
+
+/* Whether @p u's copy holds field @p id. */
+static int copy_holds(const GDEFSSQL_CopyUse * u, uint32_t id) {
+  size_t i = 0;
+  while (i < u->fields_len) {
+    uint64_t v = 0;
+    while (i < u->fields_len && u->fields[i] >= '0' && u->fields[i] <= '9' &&
+           v <= UINT32_MAX) {
+      v = v * 10 + (uint64_t)(u->fields[i] - '0');
+      i += 1;
+    }
+    if (v == id) {
+      return 1;
+    }
+    while (i < u->fields_len && u->fields[i] != ',') {
+      i += 1;
+    }
+    i += 1;
+  }
+  return 0;
+}
+
+const GDEFSSQL_CopyUse * gdefssql_c_saved_copy(const Qc * q, const Src * f) {
+  const GDEFSSQL_CopyUse * u;
+  if (!q->reads_copies || f->kind != SRC_FIELD || !f->copied ||
+      f->nlang == 0) {
+    return NULL;
+  }
+  u = f->owner->use;
+  return u != NULL && u->read == GDEFSSQL_COPY_SAVED && copy_holds(u, f->fid)
+             ? u
+             : NULL;
+}
+
+void gdefssql_c_copy_table(const Src * f, char out[GDEFSSQL_NAME_CAP]) {
+  gdefssql_name_table(out, f->owner->tno, GDEFSSQL_ROLE_COPY, f->grp);
 }
 
 static void resolve(Qc * q, const GDEFSTOR_QueryOperand * o,
@@ -878,10 +926,41 @@ static void branch(Qc * q, const Src * f, const Cond * c, size_t k) {
 /* owner.rid IN (SELECT ...): some item shown of the field's group satisfies
  * the condition. A select for each place the value shown can be, each able to
  * use the column's index. */
+/* Whether @p c compares @p f with constants: what a saved copy answers. */
+static int against_constants(const Src * f, const Cond * c) {
+  return c->op != 0 && (c->l == f ? c->r : c->l)->kind == SRC_VALUES;
+}
+
+/* `FROM tN_lG a WHERE a.cno = ?` of the copy @p u, naming @p a. */
+static void copy_rows(Qc * q, const Src * f, const GDEFSSQL_CopyUse * u,
+    char a[GDEFSSQL_NAME_CAP]) {
+  char t[GDEFSSQL_NAME_CAP];
+  gdefssql_c_copy_table(f, t);
+  gdefssql_sb_kw(q->sb, " FROM ");
+  gdefssql_sb_table(q->sb, t);
+  gdefssql_sb_kw(q->sb, " ");
+  gdefssql_sb_ident(q->sb, a);
+  gdefssql_sb_kw(q->sb, " WHERE ");
+  col_is(q, a, "cno");
+  gdefssql_sb_int(q->sb, (int64_t)u->number);
+}
+
 static void member(Qc * q, const Src * f, const Cond * c) {
+  const GDEFSSQL_CopyUse * u = gdefssql_c_saved_copy(q, f);
   size_t k;
   gdefssql_sb_col(q->sb, f->owner->e, "rid");
   gdefssql_sb_kw(q->sb, " IN (");
+  if (u != NULL && against_constants(f, c)) {
+    char a[GDEFSSQL_NAME_CAP];
+    next_alias(q, a);
+    gdefssql_sb_kw(q->sb, "SELECT ");
+    gdefssql_sb_col(q->sb, a, "ent");
+    copy_rows(q, f, u, a);
+    gdefssql_sb_kw(q->sb, " AND ");
+    condition(q, f, c, a);
+    gdefssql_sb_kw(q->sb, ")");
+    return;
+  }
   for (k = 0; k < arms(f); k++) {
     gdefssql_sb_kw(q->sb, k == 0 ? "" : " UNION ALL ");
     branch(q, f, c, k);
@@ -970,8 +1049,29 @@ static void scalar_cmp(Qc * q, int op, const Src * l, const Src * r) {
  * record. The IN form under an OR or a NOT is a set an engine builds in its
  * working memory, and reads again for every record once it does not fit. */
 static void member_of(Qc * q, const Src * f, const Cond * c) {
+  const GDEFSSQL_CopyUse * u = gdefssql_c_saved_copy(q, f);
   size_t k;
   gdefssql_sb_kw(q->sb, "(");
+  if (u != NULL && against_constants(f, c)) {
+    char a[GDEFSSQL_NAME_CAP];
+    next_alias(q, a);
+    gdefssql_sb_kw(q->sb, "EXISTS (SELECT NULL");
+    copy_rows(q, f, u, a);
+    gdefssql_sb_kw(q->sb, " AND ");
+    col_is(q, a, "ent");
+    gdefssql_sb_col(q->sb, f->owner->e, "rid");
+    if (f->grp == 0 && !f->multiple) {
+      /* One row a record: seek it by its whole key. */
+      gdefssql_sb_kw(q->sb, " AND ");
+      col_is(q, a, "item");
+      gdefssql_sb_int(q->sb, 1);
+    }
+    gdefssql_sb_kw(q->sb, " AND ");
+    condition(q, f, c, a);
+    exists_close(q);
+    gdefssql_sb_kw(q->sb, ")");
+    return;
+  }
   for (k = 0; k < arms(f); k++) {
     Item it;
     char t[GDEFSSQL_NAME_CAP];
@@ -2185,6 +2285,7 @@ static void exists(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
   memset(&inner, 0, sizeof inner);
   inner.type = q->plan->exists_types[q->exists_at];
   inner.tno = q->tnos[q->exists_at + 1];
+  inner.use = q->uses != NULL ? &q->uses[q->exists_at + 1] : NULL;
   q->exists_at += 1;
   q->in_exists = 1;
   write_exists(q, n, &inner, here, depth);
@@ -2502,6 +2603,9 @@ static void sort_key(Qc * q, const GDEFSTOR_QuerySort * s, const Scope * main,
     }
     if (first) {
       first_item(q, &src);
+    } else if (gdefssql_c_saved_copy(q, &src) != NULL) {
+      /* s2 is the copy's row of the root item (statement()). */
+      field_col(q, "s2", &src);
     } else {
       /* a2 is the root's '' row, r2 on its translations. */
       Item it;
@@ -2537,22 +2641,37 @@ static void sort_key(Qc * q, const GDEFSTOR_QuerySort * s, const Scope * main,
   refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
 }
 
-/* Whether a sort reads the root row, and (*translated) its translation. */
-static int needs_root(const Scope * main, const GDEFSTOR_Query * query,
-    int * translated) {
+/* Whether a sort reads the root row, (*translated) its translation, and
+ * (*copied) the copy's: the field that says which copy. */
+static int needs_root(Qc * q, const Scope * main, int * translated,
+    Src * copied) {
+  const GDEFSTOR_Query * query = q->plan->query;
   size_t i;
   int root = 0;
   *translated = 0;
+  memset(copied, 0, sizeof *copied);
   for (i = 0; i < query->sort_count; i++) {
     const GDEFSTOR_QueryOperand * o = &query->sorts[i].key;
     GDEFSTOR_FieldInfo f;
-    if (o->kind == GDEFSTOR_QUERY_FIELD &&
-        (o->flags & GDEFSTOR_QUERY_FIRST) == 0) {
-      root = 1;
-      if (resolve_field(main->type, o->field, o->field_len, &f) &&
-          (f.flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0) {
-        *translated = 1;
-      }
+    size_t at = 0;
+    Src src;
+    if (o->kind != GDEFSTOR_QUERY_FIELD ||
+        (o->flags & GDEFSTOR_QUERY_FIRST) != 0) {
+      continue;
+    }
+    root = 1;
+    if (!resolve_field(main->type, o->field, o->field_len, &f) ||
+        gdefstor_type_find(main->type, o->field, o->field_len, &at) !=
+            GDEFSTOR_OK) {
+      continue;
+    }
+    memset(&src, 0, sizeof src);
+    field_source(q, main, at, &f, query->language_count, &src);
+    if (gdefssql_c_saved_copy(q, &src) != NULL && src.grp == 0 &&
+        !src.multiple) {
+      *copied = src;
+    } else if (src.trans && src.nlang > 0) {
+      *translated = 1;
     }
   }
   return root;
@@ -2562,6 +2681,7 @@ static void statement(Qc * q, const Scope * main, int page) {
   const GDEFSTOR_Query * query = q->plan->query;
   size_t i;
   int translated = 0;
+  Src copied;
   /* a0 and a1 are the queried entity and its state, a2 its root item; the
    * predicate's aliases start at a3 in both statements. */
   q->alias = 3;
@@ -2574,7 +2694,7 @@ static void statement(Qc * q, const Scope * main, int page) {
     gdefssql_sb_kw(q->sb, " FROM ");
   }
   scope_tables(q, main);
-  if (page && needs_root(main, query, &translated)) {
+  if (page && needs_root(q, main, &translated, &copied)) {
     char t[GDEFSSQL_NAME_CAP];
     gdefssql_sb_kw(q->sb, " LEFT JOIN ");
     gdefssql_name_table(t, main->tno, GDEFSSQL_ROLE_CURRENT, 0);
@@ -2610,6 +2730,25 @@ static void statement(Qc * q, const Scope * main, int page) {
         gdefssql_sb_kw(q->sb, " AND ");
         reaches(q, main->e, k);
       }
+    }
+    if (copied.kind == SRC_FIELD) {
+      /* In the ON too: an entity with no revision has no row and stays. */
+      const GDEFSSQL_CopyUse * u = gdefssql_c_saved_copy(q, &copied);
+      gdefssql_sb_kw(q->sb, " LEFT JOIN ");
+      gdefssql_c_copy_table(&copied, t);
+      gdefssql_sb_table(q->sb, t);
+      gdefssql_sb_kw(q->sb, " ");
+      gdefssql_sb_ident(q->sb, "s2");
+      gdefssql_sb_kw(q->sb, " ON ");
+      col_is(q, "s2", "cno");
+      gdefssql_sb_int(q->sb, (int64_t)u->number);
+      gdefssql_sb_kw(q->sb, " AND ");
+      col_is(q, "s2", "ent");
+      gdefssql_sb_col(q->sb, main->e, "rid");
+      /* The root item: the whole key, so the record's row is sought by it. */
+      gdefssql_sb_kw(q->sb, " AND ");
+      col_is(q, "s2", "item");
+      gdefssql_sb_int(q->sb, 1);
     }
   }
   if (query->where != NULL) {
@@ -2652,10 +2791,10 @@ static void statement(Qc * q, const Scope * main, int page) {
                              : (int64_t)query->offset);
 }
 
-GDEFSTOR_Result gdefssql_compile_plan(const GDEFSSQL_Dialect * d,
+static GDEFSTOR_Result compile_plan_once(const GDEFSSQL_Dialect * d,
     const char * qual, const GDEFSTOR_ModelPlan * plan,
-    const uint32_t * tnos, size_t ntnos, GDEFSSQL_Sb * total,
-    GDEFSSQL_Sb * page) {
+    const uint32_t * tnos, size_t ntnos, const GDEFSSQL_CopyUse * copies,
+    GDEFSSQL_Sb * total, GDEFSSQL_Sb * page) {
   const GDEFSTOR_Query * query;
   Scope main;
   Qc q;
@@ -2688,6 +2827,7 @@ GDEFSTOR_Result gdefssql_compile_plan(const GDEFSSQL_Dialect * d,
   memset(&main, 0, sizeof main);
   main.type = plan->type;
   main.tno = tnos[0];
+  main.use = copies;
   gdefssql_name_alias(main.e, 0);
   gdefssql_name_alias(main.n, 1);
   for (pass = 0; pass < (plan->count_only ? 1 : 2); pass++) {
@@ -2696,6 +2836,8 @@ GDEFSTOR_Result gdefssql_compile_plan(const GDEFSSQL_Dialect * d,
     q.plan = plan;
     q.tnos = tnos;
     q.ntnos = ntnos;
+    q.uses = copies;
+    q.reads_copies = 1;
     q.sb = pass == 0 ? total : page;
     statement(&q, &main, pass == 1);
     /* A builder that ran out of memory stopped the walk wherever it was, so
@@ -2721,6 +2863,22 @@ void gdefssql_c_refuse(Qc * q, GDEFSTOR_Result rc) {
 
 void gdefssql_c_next_alias(Qc * q, char out[GDEFSSQL_NAME_CAP]) {
   next_alias(q, out);
+}
+
+void gdefssql_c_seek(Qc * q, const GDEFSTOR_QueryNode * n,
+    const Scope * here, const Src * f) {
+  Src l = *f;
+  Src r;
+  l.owner = here;
+  resolve(q, &n->right, here, NULL, &r);
+  if (failed(q)) {
+    return;
+  }
+  if (!same_class(&l, &r)) {
+    refuse(q, GDEFSTOR_ERR_UNSUPPORTED);
+    return;
+  }
+  field_in(q, n->op, &l, &r);
 }
 
 void gdefssql_c_node(Qc * q, const GDEFSTOR_QueryNode * n,
@@ -2783,6 +2941,26 @@ void gdefssql_c_blind(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
   blind_in(q, n, here, item);
 }
 
+GDEFSTOR_Result gdefssql_compile_plan(const GDEFSSQL_Dialect * d,
+    const char * qual, const GDEFSTOR_ModelPlan * plan,
+    const uint32_t * tnos, size_t ntnos, const GDEFSSQL_CopyUse * copies,
+    GDEFSSQL_Sb * total, GDEFSSQL_Sb * page) {
+  GDEFSTOR_Result rc = compile_plan_once(d, qual, plan, tnos, ntnos, copies,
+      total, page);
+  /* A copy's parameters must never refuse a statement the current tables
+   * answer. */
+  if (rc == GDEFSTOR_ERR_LIMIT && copies != NULL) {
+    gdefssql_sb_reset(total);
+    total->rc = GDEFSTOR_OK;
+    if (page != NULL) {
+      gdefssql_sb_reset(page);
+      page->rc = GDEFSTOR_OK;
+    }
+    rc = compile_plan_once(d, qual, plan, tnos, ntnos, NULL, total, page);
+  }
+  return rc;
+}
+
 /* ---- the public form ------------------------------------------------------ */
 
 struct GDEFSSQL_Compiled {
@@ -2795,7 +2973,8 @@ struct GDEFSSQL_Compiled {
 GDEFSSQL_Result gdefssql_query_compile(const GDEFSSQL_Dialect * dialect,
     const char * qualifier, const GDEFSTOR_ModelPlan * plan,
     const uint32_t * type_numbers, size_t type_number_count,
-    const GDEFSSQL_Allocator * allocator, GDEFSSQL_Compiled ** out) {
+    const GDEFSSQL_CopyUse * copies, const GDEFSSQL_Allocator * allocator,
+    GDEFSSQL_Compiled ** out) {
   const GDEFSTOR_Allocator * alloc =
       allocator != NULL ? allocator : gcu_allocator_default();
   GDEFSSQL_Compiled * c;
@@ -2822,7 +3001,7 @@ GDEFSSQL_Result gdefssql_query_compile(const GDEFSSQL_Dialect * dialect,
   gdefssql_sb_init(&c->sb[0], alloc, &c->d, qualifier);
   gdefssql_sb_init(&c->sb[1], alloc, &c->d, qualifier);
   rc = gdefssql_compile_plan(&c->d, qualifier, plan, type_numbers,
-      type_number_count, &c->sb[0], &c->sb[1]);
+      type_number_count, copies, &c->sb[0], &c->sb[1]);
   if (rc != GDEFSTOR_OK) {
     gdefssql_compiled_free(c);
     return gdefssql_result_from_port(rc);
@@ -2834,7 +3013,8 @@ GDEFSSQL_Result gdefssql_query_compile(const GDEFSSQL_Dialect * dialect,
 GDEFSSQL_Result gdefssql_nested_compile(const GDEFSSQL_Dialect * dialect,
     const char * qualifier, const GDEFSTOR_ModelNestedPlan * plan,
     const uint32_t * type_numbers, size_t type_number_count,
-    const GDEFSSQL_Allocator * allocator, GDEFSSQL_Compiled ** out) {
+    const GDEFSSQL_CopyUse * copies, const GDEFSSQL_Allocator * allocator,
+    GDEFSSQL_Compiled ** out) {
   const GDEFSTOR_Allocator * alloc =
       allocator != NULL ? allocator : gcu_allocator_default();
   GDEFSSQL_Compiled * c;
@@ -2861,7 +3041,7 @@ GDEFSSQL_Result gdefssql_nested_compile(const GDEFSSQL_Dialect * dialect,
   gdefssql_sb_init(&c->sb[0], alloc, &c->d, qualifier);
   gdefssql_sb_init(&c->sb[1], alloc, &c->d, qualifier);
   rc = gdefssql_compile_nested(&c->d, qualifier, plan, type_numbers,
-      type_number_count, &c->sb[0], NULL);
+      type_number_count, copies, &c->sb[0], NULL);
   if (rc != GDEFSTOR_OK) {
     gdefssql_compiled_free(c);
     return gdefssql_result_from_port(rc);

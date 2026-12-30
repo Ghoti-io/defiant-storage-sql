@@ -74,6 +74,9 @@ Per tenant:
 | `dss_seq` | `kind` (1 a counter, 2 an outbox stream), `name` TEXT, `last` (the committed value), `kept` (the counter's floor) | `kind, name` |
 | `dss_outbox` | `stream` TEXT, `seq`, `pid` REFERENCE, `fmt` TEXT, `body` BYTES, `lease` (ms, 0 never claimed), `fails`, `parked` BOOLEAN | `stream, seq` |
 | `dss_outbox_id` | `pid` REFERENCE, `stream` TEXT, `seq`: each outbox row by public id | `pid` |
+| `dss_copywant` | `chain` TEXT: a fallback chain saved language copies are wanted for | `chain` |
+| `dss_copylang` | `tno`, `lang` TEXT, `translated`, `source` BOOLEAN: a language a type has been written in | `tno, lang` |
+| `dss_copy` | `tno`, `cno`, `chain` TEXT, `cols` TEXT (the field ids held), `cursor` (the last record built), `ready`, `dropped` BOOLEAN | `tno, cno` |
 
 The last four are truth, all of them: `rebuild` never touches them. They have
 no secondary index: a record is read and listed by its key, a counter by its
@@ -151,6 +154,17 @@ offers the sort's join (`ent = ? AND lang = ?`) a covering search on the
 language alone, which SQLite prefers to the key, reading a whole language
 for each entity sorted.
 
+**Saved language copies** (model.h). A copied field (translatable, indexed,
+not personal, not retired) has a column in `tN_lG`, keyed `cno, ent, item`,
+beside its folded column for a text, and the index `tN_kG_C` on
+`tN_lG (cno, vC, ent)`. The table and columns are made by the declaration
+whether or not a copy is asked for; which copies there are is data
+(`dss_copy`), so wanting, building and purging copies runs no DDL. The copy
+number, from `dss_counter.last_copy`, is never given out twice. A dialect's
+`index_nulls_first` word makes the current field index serve the order that
+puts no value first, which a sort over the current tables asks for when a
+query's order reaches no copy.
+
 Group 0 is the root group; a multiple scalar field is a one-column group whose
 column is 0. A personal field's value column holds the ciphertext (BYTES) and
 `vCs` its subject. The draft table is per tenant, not per type, because the
@@ -182,12 +196,12 @@ field is no longer indexed stays, and a column recorded with another kind than
 the declaration gives is `GDEFSTOR_ERR_CORRUPT`, never a conversion. A
 declaration that would exceed the dialect's column limit is
 `GDEFSTOR_ERR_LIMIT` before any DDL runs. The first write of a tenant in a
-backend's life creates the ten tenant tables (`IF NOT EXISTS`) in a
+backend's life creates the thirteen tenant tables (`IF NOT EXISTS`) in a
 transaction of its own, then checks `dss_schema.version`: another version is
 refused (`GDEFSTOR_ERR_UNSUPPORTED` for a newer one, `GDEFSTOR_ERR_FORMAT`
 otherwise). A store that records no version is new: that transaction
-records version 1, the four tables of records, counters and the outbox
-(role 16) and the two tenant indexes, pending. That is the whole of version
+records version 1, the tables of records, counters, the outbox and the saved
+copies (role 16) and the two tenant indexes, pending. That is the whole of version
 1; nothing is added to a store that already records it. The migration corpus
 gate (`defiant-storage-sqlite`, `testMigration`) holds every step taken on a
 committed version-1 store to keeping every row it holds.
@@ -474,6 +488,34 @@ page past the end. A row budget is a `LIMIT` of one more than it: a row past
 it is `GDEFSTOR_ERR_BUDGET`. More parameters, or more joined tables, than the
 dialect allows is `GDEFSSQL_ERR_LIMIT` before anything is prepared.
 `gdefssql_nested_compile()` gives the text.
+
+### Saved language copies
+
+The backend chooses, for each type a query names, one of three readings, in
+the statement's own snapshot. With no copy kept for the type (or no chain
+wanted) each value is resolved over the languages as above. When the query's
+order reduces to no language the type has
+(`gdefstor_model_copy_chain()` is empty), a copied field is its source value,
+read from the current table with no join per language. When a ready copy has
+exactly the reduced chain, it is read:
+
+- a comparison of a copied field with constants reads `tN_lG` by `cno`;
+- a sort key on a copied field of the record sorted joins `tN_lG` for that
+  record;
+- in a nested query, a top-level conjunct of the base node's `require` that
+  compares the base's own copied field (equality, `in` and the four orderings;
+  no index answers a text predicate or `!=`) is also written as a condition on
+  the copy's index, beside the conjunct itself, and a page with no total whose
+  first sort key is such a field is read in the copy's index order where
+  nothing else narrows the base.
+
+Where one record's row of a copy is read, the root item is named too, so that
+the row is sought by its whole key.
+
+Columns, comparisons of two fields, tests for no value, source operands,
+access rules, field conditions, test columns and trims read the current
+tables. A statement that a copy would put over an engine limit is compiled
+without it, so no query is refused for having one.
 
 ## 6. Values
 

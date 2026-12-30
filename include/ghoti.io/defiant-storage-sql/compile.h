@@ -56,6 +56,17 @@
  * - the total is a `COUNT(*)` of the same predicate, with no page; the page
  *   is `LIMIT ? OFFSET ?`, every match being INT64_MAX.
  *
+ * ## Saved language copies
+ *
+ * A comparison of a translated, indexed field with constants, and a sort key on
+ * one (the entity's own root field), can read a saved language copy
+ * (model.h) in place of resolving the fallback order record by record. Which
+ * to read is told per type by ::GDEFSSQL_CopyUse, and the choice must have
+ * been read in the snapshot the statement runs in: the backend does that.
+ * Columns, value languages, field-to-field comparisons, no-value tests,
+ * `SOURCE` operands, field conditions, test columns and trims always read the
+ * current tables, so a copy chooses rows and order and never what is shown.
+ *
  * A nested query (nested_query.h) compiles to one statement of its own,
  * gdefssql_nested_compile().
  *
@@ -86,6 +97,28 @@ extern "C" {
 /** Statement 1 of a compiled query that is not count only: the page. */
 #define GDEFSSQL_COMPILED_PAGE 1
 
+/** What a statement reads for a type's translated, indexed fields. */
+typedef enum GDEFSSQL_CopyRead {
+  /** The current tables, resolving the query's fallback order. */
+  GDEFSSQL_COPY_NONE = 0,
+  /** The current tables' shared rows: no language of the order has a
+   * translation in any record of the type, so every record shows its source. */
+  GDEFSSQL_COPY_SHARED,
+  /** A ready copy of the order's effective chain. */
+  GDEFSSQL_COPY_SAVED
+} GDEFSSQL_CopyRead;
+
+/** The choice for one type. */
+typedef struct GDEFSSQL_CopyUse {
+  int read;            ///< A ::GDEFSSQL_CopyRead.
+  uint64_t number;     ///< SAVED: the copy.
+  /** SAVED: the ids of the fields the copy holds, as
+   * GDEFSTOR_ModelCopy::fields spells them. A field it does not name is read
+   * from the current tables. */
+  const char * fields;
+  size_t fields_len;   ///< SAVED: its length.
+} GDEFSSQL_CopyUse;
+
 /** A compiled query: one or two statements, each text and parameters. Opaque. */
 typedef struct GDEFSSQL_Compiled GDEFSSQL_Compiled;
 
@@ -100,6 +133,8 @@ typedef struct GDEFSSQL_Compiled GDEFSSQL_Compiled;
  * @param type_numbers The number `N` of the queried type's tables, then of
  *   each type in GDEFSTOR_ModelPlan::exists_types, in order.
  * @param type_number_count `1 + plan->exists_count`.
+ * @param copies NULL (the current tables), or `type_number_count` choices, in
+ *   the order of @p type_numbers. Borrowed until the call returns.
  * @param allocator NULL uses the default.
  * @param out Receives the result; free it with gdefssql_compiled_free().
  * @return ::GDEFSSQL_OK, ::GDEFSSQL_ERR_INVALID, ::GDEFSSQL_ERR_UNSUPPORTED,
@@ -108,8 +143,8 @@ typedef struct GDEFSSQL_Compiled GDEFSSQL_Compiled;
 GDEFSSQL_API GDEFSSQL_Result gdefssql_query_compile(
     const GDEFSSQL_Dialect * dialect, const char * qualifier,
     const GDEFSTOR_ModelPlan * plan, const uint32_t * type_numbers,
-    size_t type_number_count, const GDEFSSQL_Allocator * allocator,
-    GDEFSSQL_Compiled ** out);
+    size_t type_number_count, const GDEFSSQL_CopyUse * copies,
+    const GDEFSSQL_Allocator * allocator, GDEFSSQL_Compiled ** out);
 
 /**
  * @brief Compile a checked nested plan (nested_query.h) to its one statement.
@@ -125,6 +160,8 @@ GDEFSSQL_API GDEFSSQL_Result gdefssql_query_compile(
  * @param plan A plan the port checked. Its constants are borrowed.
  * @param type_numbers The number `N` of the tables of each of
  *   GDEFSTOR_ModelNestedPlan::types, in order.
+ * @param type_number_count Their number.
+ * @param copies NULL, or one choice for each of them.
  * @return ::GDEFSSQL_OK, ::GDEFSSQL_ERR_INVALID, ::GDEFSSQL_ERR_UNSUPPORTED,
  *   ::GDEFSSQL_ERR_LIMIT (too many parameters or joined tables for the
  *   dialect), or ::GDEFSSQL_ERR_OOM.
@@ -132,8 +169,8 @@ GDEFSSQL_API GDEFSSQL_Result gdefssql_query_compile(
 GDEFSSQL_API GDEFSSQL_Result gdefssql_nested_compile(
     const GDEFSSQL_Dialect * dialect, const char * qualifier,
     const GDEFSTOR_ModelNestedPlan * plan, const uint32_t * type_numbers,
-    size_t type_number_count, const GDEFSSQL_Allocator * allocator,
-    GDEFSSQL_Compiled ** out);
+    size_t type_number_count, const GDEFSSQL_CopyUse * copies,
+    const GDEFSSQL_Allocator * allocator, GDEFSSQL_Compiled ** out);
 
 /** @return The statements: 1 for a count-only plan or a nested one, else 2. */
 GDEFSSQL_API size_t gdefssql_compiled_count(const GDEFSSQL_Compiled * c);

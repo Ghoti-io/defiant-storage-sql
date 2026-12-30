@@ -199,7 +199,7 @@ Compiled CompileOf(const GDEFSSQL_Dialect & d, const char * qual,
   Compiled out;
   GDEFSSQL_Compiled * c = nullptr;
   out.rc = gdefssql_query_compile(&d, qual, &p.plan, p.tnos.data(),
-      p.tnos.size(), nullptr, &c);
+      p.tnos.size(), nullptr, nullptr, &c);
   if (out.rc != GDEFSSQL_OK) {
     return out;
   }
@@ -579,7 +579,7 @@ TEST_F(Compile, RefusesWhatIsOutsideTheForm) {
     PlanOf(rig.store, "shop.order", q, 0, p);
     GDEFSSQL_Compiled * out = nullptr;
     GDEFSSQL_Result rc = gdefssql_query_compile(&dialect, nullptr, &p.plan,
-        p.tnos.data(), p.tnos.size(), nullptr, &out);
+        p.tnos.data(), p.tnos.size(), nullptr, nullptr, &out);
     EXPECT_EQ(GDEFSSQL_ERR_UNSUPPORTED, rc) << c.why;
     EXPECT_EQ(nullptr, out) << c.why;
     gdefssql_compiled_free(out);
@@ -594,9 +594,9 @@ TEST_F(Compile, RefusesWhatIsOutsideTheForm) {
   p.tnos.resize(1);
   GDEFSSQL_Compiled * out = nullptr;
   EXPECT_EQ(GDEFSSQL_ERR_INVALID, gdefssql_query_compile(&dialect, nullptr,
-      &p.plan, p.tnos.data(), p.tnos.size(), nullptr, &out));
+      &p.plan, p.tnos.data(), p.tnos.size(), nullptr, nullptr, &out));
   EXPECT_EQ(GDEFSSQL_ERR_INVALID, gdefssql_query_compile(&dialect, "Bad",
-      &p.plan, p.tnos.data(), p.tnos.size(), nullptr, &out));
+      &p.plan, p.tnos.data(), p.tnos.size(), nullptr, nullptr, &out));
 }
 
 TEST_F(Compile, MoreParametersThanTheEngineTakesIsALimit) {
@@ -623,10 +623,10 @@ TEST_F(Compile, MoreParametersThanTheEngineTakesIsALimit) {
   /* The total takes 999 (the 992 values and seven more) and fits; the page adds its
    * two and does not. */
   EXPECT_EQ(GDEFSSQL_ERR_LIMIT, gdefssql_query_compile(&d, nullptr, &p.plan,
-      p.tnos.data(), p.tnos.size(), nullptr, &out));
+      p.tnos.data(), p.tnos.size(), nullptr, nullptr, &out));
   p.plan.count_only = 1;
   ASSERT_EQ(GDEFSSQL_OK, gdefssql_query_compile(&d, nullptr, &p.plan,
-      p.tnos.data(), p.tnos.size(), nullptr, &out));
+      p.tnos.data(), p.tnos.size(), nullptr, nullptr, &out));
   gdefssql_compiled_free(out);
   std::vector<std::string> ids;
   uint64_t total = 0;
@@ -679,13 +679,120 @@ TEST_F(Compile, TheTiebreakIsTheRowAscending) {
   EXPECT_EQ(0, c.binds[1][1].integer);
 }
 
+/* A copy is read by the statement that was told of one, in a filter and a
+ * sort, and by no other; the shared rows take no language. */
+TEST_F(Compile, ASavedCopyIsReadOnlyWhereOneIsChosen) {
+  Open(sqlstub::StdDialect(), false);
+  Q b;
+  static const GDEFSTOR_QueryLanguage fr = {"fr", 2};
+  GDEFSTOR_QuerySort s = Sort(b.FieldOp("number"), 0);
+  GDEFSTOR_Query q =
+      Query(b.Cmp(GDEFSTOR_QUERY_EQ, b.FieldOp("number"), b.Vals({Txt("x")})),
+          &s, 1);
+  q.languages = &fr;
+  q.language_count = 1;
+  Planned p;
+  PlanOf(rig.store, "shop.order", q, 0, p);
+  std::string ids;
+  for (int i = 1; i <= 40; i++) {
+    ids += (i == 1 ? "" : ",") + std::to_string(i);
+  }
+  for (int read : {static_cast<int>(GDEFSSQL_COPY_NONE),
+           static_cast<int>(GDEFSSQL_COPY_SHARED),
+           static_cast<int>(GDEFSSQL_COPY_SAVED)}) {
+    GDEFSSQL_CopyUse use = {read, 7, ids.data(), ids.size()};
+    GDEFSSQL_Compiled * c = nullptr;
+    ASSERT_EQ(GDEFSSQL_OK, gdefssql_query_compile(&dialect, nullptr, &p.plan,
+        p.tnos.data(), p.tnos.size(), &use, nullptr, &c));
+    const char * t = nullptr;
+    size_t n = 0;
+    ASSERT_EQ(GDEFSSQL_OK,
+        gdefssql_compiled_text(c, GDEFSSQL_COMPILED_PAGE, &t, &n));
+    const std::string text(t, n);
+    EXPECT_EQ(read == GDEFSSQL_COPY_SAVED,
+        text.find("t1_l0") != std::string::npos) << text;
+    EXPECT_EQ(read == GDEFSSQL_COPY_NONE,
+        text.find("COALESCE") != std::string::npos) << text;
+    gdefssql_compiled_free(c);
+  }
+}
+
+/* A test column and a field condition are answered from the current tables,
+ * a copy or none. */
+TEST_F(Compile, ATestColumnAndAFieldConditionReadNoCopy) {
+  Open(sqlstub::StdDialect(), false);
+  Q b;
+  static const GDEFSTOR_QueryLanguage fr = {"fr", 2};
+  GDEFSTOR_Type * types[1] = {nullptr};
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_get(rig.store, kTenant, 2,
+      "shop.order", 10, &types[0]));
+  const GDEFSTOR_QueryNode * is_x =
+      b.Cmp(GDEFSTOR_QUERY_EQ, b.FieldOp("number"), b.Vals({Txt("x")}));
+  GDEFSTOR_NestedCondition condition;
+  std::memset(&condition, 0, sizeof condition);
+  condition.size = sizeof condition;
+  condition.field = "total";
+  condition.field_len = 5;
+  condition.when = is_x;
+  GDEFSTOR_NestedTarget target;
+  std::memset(&target, 0, sizeof target);
+  target.size = sizeof target;
+  target.type = "shop.order";
+  target.type_len = 10;
+  target.conditions = &condition;
+  target.condition_count = 1;
+  GDEFSTOR_NestedNode node;
+  std::memset(&node, 0, sizeof node);
+  node.size = sizeof node;
+  node.kind = GDEFSTOR_NESTED_BASE;
+  node.targets = &target;
+  node.target_count = 1;
+  GDEFSTOR_NestedColumn columns[2];
+  std::memset(columns, 0, sizeof columns);
+  columns[0].size = sizeof columns[0];
+  columns[0].operand = b.FieldOp("total");
+  columns[1].size = sizeof columns[1];
+  columns[1].tests = &is_x;
+  columns[1].test_count = 1;
+  GDEFSTOR_NestedQuery query;
+  std::memset(&query, 0, sizeof query);
+  query.size = sizeof query;
+  query.nodes = &node;
+  query.node_count = 1;
+  query.columns = columns;
+  query.column_count = 2;
+  query.languages = &fr;
+  query.language_count = 1;
+  query.limit = 10;
+  GDEFSTOR_ModelNestedPlan plan;
+  std::memset(&plan, 0, sizeof plan);
+  plan.alloc = gdefssql_allocator_default();
+  plan.query = &query;
+  plan.types = types;
+  plan.type_count = 1;
+  const uint32_t tnos[1] = {1};
+  const std::string ids = "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20";
+  const GDEFSSQL_CopyUse use = {GDEFSSQL_COPY_SAVED, 7, ids.data(),
+      ids.size()};
+  GDEFSSQL_Compiled * c = nullptr;
+  ASSERT_EQ(GDEFSSQL_OK, gdefssql_nested_compile(&dialect, nullptr, &plan,
+      tnos, 1, &use, nullptr, &c));
+  const char * t = nullptr;
+  size_t n = 0;
+  ASSERT_EQ(GDEFSSQL_OK, gdefssql_compiled_text(c, 0, &t, &n));
+  const std::string text(t, n);
+  EXPECT_EQ(std::string::npos, text.find("t1_l0")) << text;
+  gdefssql_compiled_free(c);
+  gdefstor_type_free(types[0]);
+}
+
 /* ---- the nested statement ------------------------------------------------ */
 
 static GDEFSSQL_Result CompileNested(const GDEFSSQL_Dialect & d,
     const GDEFSTOR_ModelNestedPlan & plan, const uint32_t * tnos, size_t n) {
   GDEFSSQL_Compiled * c = nullptr;
   GDEFSSQL_Result rc =
-      gdefssql_nested_compile(&d, nullptr, &plan, tnos, n, nullptr, &c);
+      gdefssql_nested_compile(&d, nullptr, &plan, tnos, n, nullptr, nullptr, &c);
   gdefssql_compiled_free(c);
   return rc;
 }
@@ -783,7 +890,7 @@ struct NestedForm {
   std::string Text(const GDEFSSQL_Dialect & d) {
     GDEFSSQL_Compiled * c = nullptr;
     EXPECT_EQ(GDEFSSQL_OK, gdefssql_nested_compile(&d, nullptr, &plan, tnos, 3,
-        nullptr, &c));
+        nullptr, nullptr, &c));
     if (c == nullptr) {
       return std::string();
     }

@@ -73,6 +73,7 @@ typedef struct Nc {
   const GDEFSTOR_ModelNestedPlan * plan;
   const GDEFSTOR_NestedQuery * nq;
   const uint32_t * tnos;
+  const GDEFSSQL_CopyUse * copies; /* by type, or NULL */
   GDEFSTOR_Query query;         /* the languages, for the predicate compiler */
   GDEFSTOR_ModelPlan languages; /* the plan outside a predicate */
   Inst * all;                   /* every instance, for release */
@@ -371,6 +372,7 @@ static Inst * inst_new(Nc * c, size_t node) {
     }
     in->s[k].type = c->plan->types[type];
     in->s[k].tno = c->tnos[type];
+    in->s[k].use = c->copies != NULL ? &c->copies[type] : NULL;
   }
   return in;
 }
@@ -512,13 +514,14 @@ static size_t count_exists(const GDEFSTOR_QueryNode * n,
  * instance @p at (then @p scope is NULL). Whatever the compiler was doing
  * around it is put back: a condition is compiled where a value is read. */
 static void predicate(Nc * c, const GDEFSTOR_QueryNode * n,
-    const Scope * scope, Inst * at) {
+    const Scope * scope, Inst * at, int reads_copies) {
   Qc * q = &c->q;
   const GDEFSTOR_Allocator * alloc = q->sb->alloc;
   GDEFSTOR_ModelPlan plan;
   const GDEFSTOR_QueryNode ** nodes;
   const GDEFSTOR_Type ** types;
   uint32_t * tnos;
+  GDEFSSQL_CopyUse * uses;
   const Qc held = *q;
   Inst * scope_held = c->scope;
   size_t count = count_exists(n, NULL, 0, 0);
@@ -531,7 +534,8 @@ static void predicate(Nc * c, const GDEFSTOR_QueryNode * n,
   types = (const GDEFSTOR_Type **)gdefssql_mem0(alloc,
       (count + 1) * sizeof *types);
   tnos = (uint32_t *)gdefssql_mem0(alloc, (count + 1) * sizeof *tnos);
-  if (nodes == NULL || types == NULL || tnos == NULL) {
+  uses = (GDEFSSQL_CopyUse *)gdefssql_mem0(alloc, (count + 1) * sizeof *uses);
+  if (nodes == NULL || types == NULL || tnos == NULL || uses == NULL) {
     refuse(c, GDEFSTOR_ERR_OOM);
     goto done;
   }
@@ -545,6 +549,12 @@ static void predicate(Nc * c, const GDEFSTOR_QueryNode * n,
     }
     types[i] = c->plan->types[t];
     tnos[i + 1] = c->tnos[t];
+    if (c->copies != NULL) {
+      uses[i + 1] = c->copies[t];
+    }
+  }
+  if (scope != NULL && scope->use != NULL) {
+    uses[0] = *scope->use;
   }
   memset(&plan, 0, sizeof plan);
   plan.alloc = alloc;
@@ -555,6 +565,8 @@ static void predicate(Nc * c, const GDEFSTOR_QueryNode * n,
   q->plan = &plan;
   q->tnos = tnos;
   q->ntnos = count + 1;
+  q->uses = uses;
+  q->reads_copies = reads_copies;
   q->exists_at = 0;
   q->row = NULL;
   q->row_of = NULL;
@@ -567,6 +579,8 @@ done:
   q->plan = held.plan;
   q->tnos = held.tnos;
   q->ntnos = held.ntnos;
+  q->uses = held.uses;
+  q->reads_copies = held.reads_copies;
   q->exists_at = held.exists_at;
   q->row = held.row;
   q->row_of = held.row_of;
@@ -576,6 +590,7 @@ done:
   gcu_allocator_free(alloc, (void *)nodes);
   gcu_allocator_free(alloc, (void *)types);
   gcu_allocator_free(alloc, tnos);
+  gcu_allocator_free(alloc, uses);
 }
 
 /* ---- values --------------------------------------------------------------- */
@@ -691,6 +706,37 @@ static void field_value(Nc * c, const Src * f, const Inst * in, size_t t,
     refuse(c, GDEFSTOR_ERR_INVALID);
     return;
   }
+  if (mode != READ_LANGUAGE && own && f->grp == 0 && !f->multiple &&
+      gdefssql_c_saved_copy(&c->q, f) != NULL) {
+    /* A sort key: the copy's row of the record. */
+    char a[GDEFSSQL_NAME_CAP];
+    char table[GDEFSSQL_NAME_CAP];
+    gdefssql_c_next_alias(&c->q, a);
+    gdefssql_c_copy_table(f, table);
+    joins(c, 1);
+    kw(c, "(SELECT ");
+    col(c, a, name);
+    kw(c, " FROM ");
+    gdefssql_sb_table(c->q.sb, table);
+    kw(c, " ");
+    ident(c, a);
+    kw(c, " WHERE ");
+    col(c, a, "cno");
+    kw(c, " = ");
+    bind(c, (int64_t)gdefssql_c_saved_copy(&c->q, f)->number);
+    kw(c, " AND ");
+    col(c, a, "ent");
+    kw(c, " = ");
+    col(c, s->e, "rid");
+    /* The root item: the whole key, so no engine reads a copy's every entry
+     * through the value index to find one record. */
+    kw(c, " AND ");
+    col(c, a, "item");
+    kw(c, " = ");
+    bind(c, 1);
+    kw(c, ")");
+    return;
+  }
   if (f->trans && f->nlang > 0) {
     if (mode == READ_LANGUAGE) {
       /* The tag the value was read from, else the record's source. */
@@ -781,7 +827,7 @@ static void conditions(Nc * c, const Scope * s,
       continue;
     }
     kw(c, n++ == 0 ? "(" : " AND (");
-    predicate(c, t->conditions[i].when, s, NULL);
+    predicate(c, t->conditions[i].when, s, NULL, 0);
     kw(c, ")");
   }
 }
@@ -1080,6 +1126,63 @@ static int requires_more(const Nc * c, size_t node) {
   return 0;
 }
 
+/* Whether @p n can hold only for a record with a value that matches: a
+ * comparison of a field with constants that no record without one passes. */
+static int narrows(const GDEFSTOR_QueryNode * n) {
+  switch (n->op) {
+  case GDEFSTOR_QUERY_EQ:
+  case GDEFSTOR_QUERY_IN:
+  case GDEFSTOR_QUERY_LT:
+  case GDEFSTOR_QUERY_LE:
+  case GDEFSTOR_QUERY_GT:
+  case GDEFSTOR_QUERY_GE:
+    /* A text predicate compares folded text through a function no index
+     * answers, so it stays as it is. */
+    return n->child_count == 0 && n->left.kind == GDEFSTOR_QUERY_FIELD &&
+           n->right.kind == GDEFSTOR_QUERY_VALUES && n->left.flags == 0 &&
+           n->right.flags == 0;
+  default:
+    return 0;
+  }
+}
+
+/* The top-level AND conjuncts of @p n that compare the record's own copied
+ * root field with constants, read from the copy or from the shared rows: the
+ * number found, and with @p write each as a set the field's index gives,
+ * `AND e.rid IN (...)`. The conjunct itself, with the field's conditions, is
+ * compiled where it stands: this only narrows what it is asked of. */
+static size_t seeks(Nc * c, const Inst * in, size_t k,
+    const GDEFSTOR_QueryNode * n, int write, size_t depth) {
+  size_t found = 0;
+  size_t i;
+  size_t at = 0;
+  Src src;
+  if (n == NULL || failed(c) || depth > GDEFSTOR_QUERY_MAX_DEPTH) {
+    return 0;
+  }
+  if (n->op == GDEFSTOR_QUERY_AND) {
+    for (i = 0; n->children != NULL && i < n->child_count; i++) {
+      found += seeks(c, in, k, n->children[i], write, depth + 1);
+    }
+    return found;
+  }
+  if (!narrows(n) || n->left.node != in->node) {
+    return 0;
+  }
+  c->q.reads_copies = 1;
+  if (source_at(c, in, k, n->left.field, n->left.field_len, &at, &src) &&
+      src.copied && src.grp == 0 && !src.multiple &&
+      (src.nlang == 0 || gdefssql_c_saved_copy(&c->q, &src) != NULL)) {
+    found = 1;
+    if (write) {
+      kw(c, " AND ");
+      gdefssql_c_seek(&c->q, n, &in->s[k], &src);
+    }
+  }
+  c->q.reads_copies = 0;
+  return found;
+}
+
 /* The record of target @p k of record node @p node at entity alias @p e is
  * one the node has: revised, not deleted, passing `where`, `require` and the
  * required singles. */
@@ -1116,11 +1219,14 @@ static void present(Nc * c, size_t node, size_t k, const char * e) {
   bind(c, 0);
   if (t->where != NULL) {
     kw(c, " AND ");
-    predicate(c, t->where, &in->s[k], NULL);
+    predicate(c, t->where, &in->s[k], NULL, 1);
   }
   if (n->require != NULL) {
+    if (node == 0) {
+      seeks(c, in, k, n->require, 1, 0);
+    }
     kw(c, " AND ");
-    predicate(c, n->require, NULL, in);
+    predicate(c, n->require, NULL, in, 0);
   }
   required_singles(c, in);
   gdefssql_c_exists_close(&c->q);
@@ -1228,7 +1334,7 @@ static void item_complete(Nc * c, Inst * in) {
   const GDEFSTOR_NestedNode * n = &c->nq->nodes[in->node];
   if (n->require != NULL) {
     kw(c, " AND ");
-    predicate(c, n->require, NULL, in);
+    predicate(c, n->require, NULL, in, 0);
   }
   required_singles(c, in);
 }
@@ -1435,6 +1541,7 @@ static void link_rows(Nc * c, const Inst * from, size_t node,
   memset(&row, 0, sizeof row);
   row.type = c->plan->types[type];
   row.tno = c->tnos[type];
+  row.use = c->copies != NULL ? &c->copies[type] : NULL;
   memset(&near_src, 0, sizeof near_src);
   memset(&far_src, 0, sizeof far_src);
   if (gdefstor_type_find(row.type, n->near_field, n->near_field_len, &at) !=
@@ -1491,7 +1598,7 @@ static void link_rows(Nc * c, const Inst * from, size_t node,
     /* Behind a CASE: what drives the rows is the near column, not a
      * predicate every row of the relation name satisfies. */
     kw(c, " AND CASE WHEN ");
-    predicate(c, n->link_where, &row, NULL);
+    predicate(c, n->link_where, &row, NULL, 1);
     kw(c, " THEN (NULL IS NULL) ELSE (NULL IS NOT NULL) END");
   }
   join_close(c, &j);
@@ -1977,7 +2084,10 @@ static void sort_key(Nc * c, const Inst * in,
   Mark from;
   Mark value;
   if (o->node == in->node) {
+    const int held = c->q.reads_copies;
+    c->q.reads_copies = 1;
     operand_value(c, in, o, 0);
+    c->q.reads_copies = held;
     return;
   }
   if (o->node >= c->nq->node_count) {
@@ -2146,7 +2256,7 @@ static void members(Nc * c, size_t node, size_t k) {
   }
   if (n->trim != NULL) {
     kw(c, " AND ");
-    predicate(c, n->trim, NULL, in);
+    predicate(c, n->trim, NULL, in, 0);
   }
   list = mark(c);
   /* A record is one member however many rows or items link it. */
@@ -2304,6 +2414,50 @@ static void base_table(Nc * c, const Inst * in, const char * e) {
   joins(c, 1);
 }
 
+/* Whether @p n has a top-level AND conjunct that would narrow the records. */
+static int narrowed(const GDEFSTOR_QueryNode * n, size_t depth) {
+  size_t i;
+  if (n == NULL || depth > GDEFSTOR_QUERY_MAX_DEPTH) {
+    return 0;
+  }
+  if (n->op == GDEFSTOR_QUERY_AND) {
+    for (i = 0; n->children != NULL && i < n->child_count; i++) {
+      if (narrowed(n->children[i], depth + 1)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+  return narrows(n);
+}
+
+/* Whether the base walks the index of its first sort key: no total to count,
+ * no filter that would narrow the records, and the key a copied root field,
+ * never hidden, with a row for every record in the copy or among the shared
+ * rows. @p src receives the field. */
+static int walks_sort(Nc * c, const Inst * in, Src * src) {
+  const GDEFSTOR_NestedNode * n = &c->nq->nodes[0];
+  const GDEFSTOR_QueryOperand * o;
+  size_t at = 0;
+  int found;
+  if (!c->nq->skip_total || n->sort_count == 0 || ntargets(c, 0) != 1) {
+    return 0;
+  }
+  o = &n->sorts[0].key;
+  if (o->kind != GDEFSTOR_QUERY_FIELD || o->node != 0 || o->flags != 0 ||
+      narrowed(n->targets[0].where, 0)) {
+    return 0;
+  }
+  c->q.reads_copies = 1;
+  found = source_at(c, in, 0, o->field, o->field_len, &at, src) &&
+          src->copied && src->grp == 0 && !src->multiple &&
+          (src->nlang == 0 || gdefssql_c_saved_copy(&c->q, src) != NULL) &&
+          !covers(in->s[0].type, target(c, 0, 0), at) &&
+          seeks(c, in, 0, n->require, 0, 0) == 0;
+  c->q.reads_copies = 0;
+  return found;
+}
+
 /* The base: present records of its type, sorted, paged and counted. */
 static void page_query(Nc * c) {
   const GDEFSTOR_NestedNode * n = &c->nq->nodes[0];
@@ -2311,6 +2465,10 @@ static void page_query(Nc * c) {
   char u[GDEFSSQL_NAME_CAP];
   Inst * in;
   size_t s;
+  char x[GDEFSSQL_NAME_CAP];
+  char key[GDEFSSQL_NAME_CAP];
+  Src sorted;
+  int walks;
   const uint64_t limit = c->nq->limit;
   c->tables = 0;
   gdefssql_c_next_alias(&c->q, u);
@@ -2321,6 +2479,11 @@ static void page_query(Nc * c) {
   }
   memcpy(in->s[0].e, e, sizeof in->s[0].e);
   gdefssql_c_next_alias(&c->q, in->s[0].n);
+  walks = walks_sort(c, in, &sorted);
+  if (walks) {
+    gdefssql_c_next_alias(&c->q, x);
+    gdefssql_name_column(key, sorted.col, GDEFSSQL_COLUMN_VALUE);
+  }
   kw(c, "SELECT ");
   col(c, u, "r1");
   kw(c, ", ");
@@ -2348,10 +2511,41 @@ static void page_query(Nc * c) {
   as_name(c, "total");
   for (s = 0; s < n->sort_count; s++) {
     kw(c, ", ");
-    sort_key(c, in, &n->sorts[s].key);
+    if (s == 0 && walks) {
+      col(c, x, key);
+    } else {
+      sort_key(c, in, &n->sorts[s].key);
+    }
     as_numbered(c, "k", s + 1);
   }
-  base_table(c, in, e);
+  if (walks) {
+    /* The index of the key drives, in its order, and the record follows. */
+    const GDEFSSQL_CopyUse * use;
+    char t[GDEFSSQL_NAME_CAP];
+    Join j;
+    c->q.reads_copies = 1;
+    use = gdefssql_c_saved_copy(&c->q, &sorted);
+    c->q.reads_copies = 0;
+    if (use != NULL) {
+      gdefssql_c_copy_table(&sorted, t);
+    } else {
+      gdefssql_name_table(t, in->s[0].tno, GDEFSSQL_ROLE_CURRENT, 0);
+    }
+    kw(c, " FROM ");
+    gdefssql_sb_table(c->q.sb, t);
+    kw(c, " ");
+    ident(c, x);
+    joins(c, 1);
+    memcpy(j.alias, e, sizeof j.alias);
+    gdefssql_name_table(t, in->s[0].tno, GDEFSSQL_ROLE_ENTITY, 0);
+    join_open(c, 0, t, &j);
+    col(c, e, "rid");
+    kw(c, " = ");
+    col(c, x, "ent");
+    join_close(c, &j);
+  } else {
+    base_table(c, in, e);
+  }
   {
     /* The state the sort keys read. */
     char t[GDEFSSQL_NAME_CAP];
@@ -2365,6 +2559,22 @@ static void page_query(Nc * c) {
     join_close(c, &j);
   }
   kw(c, " WHERE ");
+  if (walks) {
+    const GDEFSSQL_CopyUse * use;
+    c->q.reads_copies = 1;
+    use = gdefssql_c_saved_copy(&c->q, &sorted);
+    c->q.reads_copies = 0;
+    if (use != NULL) {
+      col(c, x, "cno");
+      kw(c, " = ");
+      bind(c, (int64_t)use->number);
+    } else {
+      col(c, x, "lang");
+      kw(c, " = ");
+      empty_text(c);
+    }
+    kw(c, " AND ");
+  }
   present(c, 0, 0, e);
   kw(c, " ORDER BY ");
   for (s = 0; s < n->sort_count; s++) {
@@ -2444,7 +2654,7 @@ static void test_value(Nc * c, const GDEFSTOR_NestedColumn * column,
     kw(c, " WHEN ");
     col(c, in->s[k].e, "rid");
     kw(c, " IS NOT NULL THEN CASE WHEN ");
-    predicate(c, column->tests[k], &in->s[k], NULL);
+    predicate(c, column->tests[k], &in->s[k], NULL, 0);
     kw(c, " THEN ");
     int_column(c, 1);
     kw(c, " ELSE ");
@@ -2679,10 +2889,10 @@ static void statement(Nc * c, const GDEFSSQL_NestedSlot * slots) {
               : (int64_t)c->nq->row_budget + 1);
 }
 
-GDEFSTOR_Result gdefssql_compile_nested(const GDEFSSQL_Dialect * d,
+static GDEFSTOR_Result compile_nested_once(const GDEFSSQL_Dialect * d,
     const char * qual, const GDEFSTOR_ModelNestedPlan * plan,
-    const uint32_t * tnos, size_t ntnos, GDEFSSQL_Sb * sb,
-    GDEFSSQL_NestedSlot ** out_slots) {
+    const uint32_t * tnos, size_t ntnos, const GDEFSSQL_CopyUse * copies,
+    GDEFSSQL_Sb * sb, GDEFSSQL_NestedSlot ** out_slots) {
   Nc c;
   GDEFSSQL_NestedSlot * slots;
   GDEFSTOR_Result rc;
@@ -2712,6 +2922,7 @@ GDEFSTOR_Result gdefssql_compile_nested(const GDEFSSQL_Dialect * d,
   c.plan = plan;
   c.nq = plan->query;
   c.tnos = tnos;
+  c.copies = copies;
   c.query.size = sizeof c.query;
   c.query.languages = plan->query->languages;
   c.query.language_count = plan->query->language_count;
@@ -2741,6 +2952,22 @@ GDEFSTOR_Result gdefssql_compile_nested(const GDEFSSQL_Dialect * d,
     *out_slots = slots;
   } else {
     gcu_allocator_free(sb->alloc, slots);
+  }
+  return rc;
+}
+
+GDEFSTOR_Result gdefssql_compile_nested(const GDEFSSQL_Dialect * d,
+    const char * qual, const GDEFSTOR_ModelNestedPlan * plan,
+    const uint32_t * tnos, size_t ntnos, const GDEFSSQL_CopyUse * copies,
+    GDEFSSQL_Sb * sb, GDEFSSQL_NestedSlot ** out_slots) {
+  GDEFSTOR_Result rc = compile_nested_once(d, qual, plan, tnos, ntnos, copies,
+      sb, out_slots);
+  /* The narrowing and the copy's own parameters must never refuse a statement
+   * the current tables answer. */
+  if (rc == GDEFSTOR_ERR_LIMIT && copies != NULL) {
+    gdefssql_sb_reset(sb);
+    sb->rc = GDEFSTOR_OK;
+    rc = compile_nested_once(d, qual, plan, tnos, ntnos, NULL, sb, out_slots);
   }
   return rc;
 }

@@ -961,7 +961,7 @@ TEST_F(Schema, TheSystemTablesAreRecordedStepsOfTheTenant) {
     }
   }
   const std::set<std::string> want = {"dss_record", "dss_seq", "dss_outbox",
-      "dss_outbox_id"};
+      "dss_outbox_id", "dss_copy", "dss_copylang", "dss_copywant"};
   EXPECT_EQ(want, recorded);
   for (const std::string & t : want) {
     EXPECT_EQ(1u, db.tables.count(t)) << t;

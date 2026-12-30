@@ -162,11 +162,15 @@ GDEFSTOR_Result gdefssql_cx_run(GDEFSSQL_Cx * c, const GDEFSSQL_Sb * sb) {
 
 /* ---- counters ------------------------------------------------------------- */
 
+static const char * counter_column(int which) {
+  static const char * const names[] = {"last_row", "last_type", "last_cseq",
+      "last_copy"};
+  return names[which];
+}
+
 GDEFSTOR_Result gdefssql_cx_counter(GDEFSSQL_Cx * c, int which,
     uint64_t * out) {
-  const char * col = which == GDEFSSQL_COUNTER_ROW ? "last_row"
-                     : which == GDEFSSQL_COUNTER_TYPE ? "last_type"
-                                                      : "last_cseq";
+  const char * col = counter_column(which);
   GDEFSSQL_Sb sb;
   GDEFSSQL_St s;
   GDEFSTOR_Result rc;
@@ -256,9 +260,7 @@ GDEFSTOR_Result gdefssql_cx_counter(GDEFSSQL_Cx * c, int which,
 
 GDEFSTOR_Result gdefssql_cx_counter_raise(GDEFSSQL_Cx * c, int which,
     uint64_t v) {
-  const char * col = which == GDEFSSQL_COUNTER_ROW ? "last_row"
-                     : which == GDEFSSQL_COUNTER_TYPE ? "last_type"
-                                                      : "last_cseq";
+  const char * col = counter_column(which);
   GDEFSSQL_Sb sb;
   GDEFSSQL_St s;
   GDEFSTOR_Result rc;
@@ -443,7 +445,7 @@ GDEFSTOR_Result gdefssql_cat_load(GDEFSSQL_Cx * c, uint32_t tno,
     }
     if (v[0] < 0 || v[0] > (int64_t)UINT32_MAX || v[1] < 0 ||
         v[1] > (int64_t)UINT32_MAX || v[2] < GDEFSSQL_ROLE_ENTITY ||
-        v[2] > GDEFSSQL_ROLE_PAIR_INDEX || v[3] < 0 || v[3] > 0xffff) {
+        v[2] > GDEFSSQL_ROLE_COPY_INDEX || v[3] < 0 || v[3] > 0xffff) {
       rc = GDEFSTOR_ERR_CORRUPT;
       break;
     }

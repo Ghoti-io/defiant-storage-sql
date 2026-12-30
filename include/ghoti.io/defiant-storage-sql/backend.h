@@ -47,6 +47,9 @@
  * | `dss_seq` | counters, and each outbox stream's last sequence |
  * | `dss_outbox` | outbox rows, by stream and sequence |
  * | `dss_outbox_id` | each outbox row by public id |
+ * | `dss_copywant` | the chains saved language copies are wanted for |
+ * | `dss_copylang` | each type's languages that have been written, as translations or as source languages |
+ * | `dss_copy` | each saved copy: type, number, chain, fields, build position, ready, dropped |
  *
  * and for each declared type, numbered `N` in the order types are first
  * declared, the tables of AD-14:
@@ -59,8 +62,11 @@
  * | `tN_gG` | item versions of group G: entity, item, valid_from, valid_to, parent, ord, `vC`... | entity, item, valid_from |
  * | `tN_n` | derived: each entity's newest state | row |
  * | `tN_cG` | derived: the open versions of group G | entity, item |
+ * | `tN_lG` | derived: saved language copies of group G's copied fields: copy number, entity, item, `vC`... | copy, entity, item |
  *
- * Group 0 is the root group. Column `vC` holds the group's column C (the
+ * A copied field (translatable, indexed, not personal, not retired) has the
+ * index `tN_kG_C` on `tN_lG (cno, vC, entity)`. Group 0 is the root group.
+ * Column `vC` holds the group's column C (the
  * port's stable column number); a personal field adds `vCs`, its subject. An
  * indexed field has the index `tN_iG_C` on `tN_cG (vC, entity)`; a personal
  * field's subject column has `tN_jG_C` on `tN_gG`, which serves the subject

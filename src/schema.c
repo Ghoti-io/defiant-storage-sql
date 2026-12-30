@@ -59,6 +59,9 @@ typedef struct IndexDef {
   const char * cols[4];
   size_t ncols;
   int unique;
+  /* 1 + the column that sorts no value first (the dialect's
+   * index_nulls_first), 0 for none. */
+  size_t nulls_first;
 } IndexDef;
 
 /* 0 for a role that is no index. */
@@ -81,6 +84,22 @@ static int index_of(uint32_t tno, uint32_t grp, uint32_t col, int role,
     out->cols[1] = "lang";
     out->cols[2] = "ent";
     out->ncols = 3;
+    /* The value first in the port's order too, so that a sort over the shared
+     * rows alone reads the index in order. */
+    out->nulls_first = 1;
+    return 1;
+  case GDEFSSQL_ROLE_COPY_INDEX:
+    /* What reads a saved language copy: a filter seeks (copy, value), and a
+     * sort reads one copy's entries in the port's order, no value first,
+     * forwards or backwards. */
+    gdefssql_name_index(out->index, tno, role, grp, col);
+    gdefssql_name_table(out->table, tno, GDEFSSQL_ROLE_COPY, grp);
+    gdefssql_name_column(out->col, col, 0);
+    out->cols[0] = "cno";
+    out->cols[1] = out->col;
+    out->cols[2] = "ent";
+    out->ncols = 3;
+    out->nulls_first = 2;
     return 1;
   case GDEFSSQL_ROLE_PAIR_INDEX:
     /* Two ties of one row at once: both values, then the language and the
@@ -196,7 +215,7 @@ static GDEFSTOR_Result create_table(GDEFSSQL_Cx * c, const char * table,
 
 static GDEFSTOR_Result create_index(GDEFSSQL_Cx * c, int unique,
     const char * index, const char * table, const char * const * cols,
-    size_t n) {
+    size_t n, size_t nulls_first) {
   GDEFSSQL_Sb sb;
   GDEFSTOR_Result rc;
   size_t i;
@@ -219,6 +238,9 @@ static GDEFSTOR_Result create_index(GDEFSSQL_Cx * c, int unique,
       gdefssql_sb_kw(&sb, ", ");
     }
     gdefssql_sb_ident(&sb, cols[i]);
+    if (i + 1 == nulls_first && c->b->d.index_nulls_first != NULL) {
+      gdefssql_sb_kw(&sb, c->b->d.index_nulls_first);
+    }
   }
   gdefssql_sb_kw(&sb, ")");
   rc = gdefssql_cx_exec(c, &sb);
@@ -264,7 +286,7 @@ GDEFSTOR_Result gdefssql_tenant_init(GDEFSSQL_Cx * c) {
       {"version", GDEFSSQL_COL_ID, 1}};
   static const ColDef counter_cols[] = {{"id", GDEFSSQL_COL_ID, 1},
       {"last_row", GDEFSSQL_COL_ID, 1}, {"last_type", GDEFSSQL_COL_ID, 1},
-      {"last_cseq", GDEFSSQL_COL_ID, 1}};
+      {"last_cseq", GDEFSSQL_COL_ID, 1}, {"last_copy", GDEFSSQL_COL_ID, 1}};
   static const ColDef type_cols[] = {{"name", GDEFSSQL_COL_TEXT, 1},
       {"tno", GDEFSSQL_COL_ID, 1}, {"decl", GDEFSSQL_COL_BYTES, 1}};
   static const ColDef name_cols[] = {{"tno", GDEFSSQL_COL_ID, 1},
@@ -291,6 +313,20 @@ GDEFSTOR_Result gdefssql_tenant_init(GDEFSSQL_Cx * c) {
       {"parked", GDEFSSQL_COL_BOOLEAN, 1}};
   static const ColDef outbox_id_cols[] = {{"pid", GDEFSSQL_COL_REFERENCE, 1},
       {"stream", GDEFSSQL_COL_TEXT, 1}, {"seq", GDEFSSQL_COL_ID, 1}};
+  /* The saved language copies: the wanted chains, each type's languages and
+   * the copies. */
+  static const ColDef want_cols[] = {{"chain", GDEFSSQL_COL_TEXT, 1}};
+  static const ColDef lang_cols[] = {{"tno", GDEFSSQL_COL_ID, 1},
+      {"lang", GDEFSSQL_COL_TEXT, 1}, {"translated", GDEFSSQL_COL_BOOLEAN, 1},
+      {"source", GDEFSSQL_COL_BOOLEAN, 1}};
+  static const ColDef copy_cols[] = {{"tno", GDEFSSQL_COL_ID, 1},
+      {"cno", GDEFSSQL_COL_ID, 1}, {"chain", GDEFSSQL_COL_TEXT, 1},
+      {"cols", GDEFSSQL_COL_TEXT, 1}, {"cursor", GDEFSSQL_COL_ID, 1},
+      {"ready", GDEFSSQL_COL_BOOLEAN, 1},
+      {"dropped", GDEFSSQL_COL_BOOLEAN, 1}};
+  static const char * const want_key[] = {"chain"};
+  static const char * const lang_key[] = {"tno", "lang"};
+  static const char * const copy_key[] = {"tno", "cno"};
   static const char * const record_key[] = {"ns", "rkey"};
   static const char * const seq_key[] = {"kind", "name"};
   static const char * const outbox_key[] = {"stream", "seq"};
@@ -316,7 +352,7 @@ GDEFSTOR_Result gdefssql_tenant_init(GDEFSSQL_Cx * c) {
     rc = create_table(c, "dss_schema", schema_cols, 2, id_key, 1);
   }
   if (rc == GDEFSTOR_OK) {
-    rc = create_table(c, "dss_counter", counter_cols, 4, id_key, 1);
+    rc = create_table(c, "dss_counter", counter_cols, 5, id_key, 1);
   }
   if (rc == GDEFSTOR_OK) {
     rc = create_table(c, "dss_type", type_cols, 3, name_key, 1);
@@ -341,6 +377,15 @@ GDEFSTOR_Result gdefssql_tenant_init(GDEFSSQL_Cx * c) {
   }
   if (rc == GDEFSTOR_OK) {
     rc = create_table(c, "dss_outbox_id", outbox_id_cols, 3, pid_key, 1);
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = create_table(c, "dss_copywant", want_cols, 1, want_key, 1);
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = create_table(c, "dss_copylang", lang_cols, 4, lang_key, 2);
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = create_table(c, "dss_copy", copy_cols, 7, copy_key, 2);
   }
   if (rc == GDEFSTOR_OK) {
     rc = read_one(c, "dss_schema", "version", &v, &found);
@@ -381,13 +426,13 @@ GDEFSTOR_Result gdefssql_tenant_init(GDEFSSQL_Cx * c) {
     gdefssql_sb_kw(&sb, "INSERT INTO ");
     gdefssql_sb_table(&sb, "dss_counter");
     gdefssql_sb_kw(&sb, " (");
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 5; i++) {
       gdefssql_sb_kw(&sb, i == 0 ? "" : ", ");
       gdefssql_sb_ident(&sb, counter_cols[i].name);
     }
     gdefssql_sb_kw(&sb, ") VALUES (");
     gdefssql_sb_int(&sb, 1);
-    for (i = 1; i < 4; i++) {
+    for (i = 1; i < 5; i++) {
       gdefssql_sb_kw(&sb, ", ");
       gdefssql_sb_int(&sb, 0);
     }
@@ -400,14 +445,14 @@ GDEFSTOR_Result gdefssql_tenant_init(GDEFSSQL_Cx * c) {
      * here, built after this transaction commits (AD-15). The four tables of
      * records, counters and the outbox are recorded beside them. */
     static const char * const names[2] = {"dss_type_tno", "dss_entity_rid"};
-    static const char * const sys[4] = {"dss_record", "dss_seq", "dss_outbox",
-        "dss_outbox_id"};
+    static const char * const sys[7] = {"dss_record", "dss_seq", "dss_outbox",
+        "dss_outbox_id", "dss_copywant", "dss_copylang", "dss_copy"};
     uint32_t k;
     for (k = 0; rc == GDEFSTOR_OK && k < 2; k++) {
       rc = record(c, 0, 0, k, GDEFSSQL_ROLE_TENANT_INDEX, names[k],
           GDEFSSQL_KIND_PENDING);
     }
-    for (k = 0; rc == GDEFSTOR_OK && k < 4; k++) {
+    for (k = 0; rc == GDEFSTOR_OK && k < 7; k++) {
       rc = record(c, 0, 0, k, GDEFSSQL_ROLE_SYSTEM, sys[k], 0);
     }
   }
@@ -460,6 +505,7 @@ typedef struct Want {
   int type;
   int personal;
   int indexed;
+  int copied; /* the saved language copies hold it */
 } Want;
 
 typedef struct Plan {
@@ -522,6 +568,7 @@ static GDEFSTOR_Result plan_make(const GDEFSTOR_Allocator * alloc,
       w->type = f.type;
       w->personal = (f.flags & GDEFSTOR_FIELD_PERSONAL) != 0;
       w->indexed = (f.flags & GDEFSTOR_FIELD_INDEXED) != 0 && !w->personal;
+      w->copied = w->indexed && (f.flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0;
       if (gdefssql_value_coltype(w->type, w->personal) < 0) {
         plan_free(out);
         return GDEFSTOR_ERR_INTERNAL;
@@ -875,6 +922,77 @@ static GDEFSTOR_Result add_index(GDEFSSQL_Cx * c, uint32_t tno,
   return record(c, tno, w->grp, w->col, role, index, GDEFSSQL_KIND_PENDING);
 }
 
+/* The copy table of group @p g and every column its copied fields want: the
+ * table and the columns as they appear, additive like every step, whether or
+ * not any copy is asked for. Its indexes are recorded pending. */
+static GDEFSTOR_Result copy_table(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
+    const Plan * p, uint32_t tno, uint32_t g) {
+  static const ColDef l_cols[] = {{"cno", GDEFSSQL_COL_ID, 1},
+      {"ent", GDEFSSQL_COL_ID, 1}, {"item", GDEFSSQL_COL_ID, 1}};
+  static const char * const l_key[] = {"cno", "ent", "item"};
+  char t[GDEFSSQL_NAME_CAP];
+  int made = have(cat, g, 0, GDEFSSQL_ROLE_COPY) == NULL;
+  GDEFSTOR_Result rc = GDEFSTOR_OK;
+  size_t i;
+  gdefssql_name_table(t, tno, GDEFSSQL_ROLE_COPY, g);
+  if (made) {
+    GDEFSSQL_Sb sb;
+    gdefssql_sb_init(&sb, c->b->alloc, &c->b->d, c->qual);
+    create_open(&sb, t, l_cols, 3);
+    for (i = 0; i < p->ncols; i++) {
+      if (p->cols[i].grp == g && p->cols[i].copied) {
+        gdefssql_sb_kw(&sb, ", ");
+        col_defs(&sb, &p->cols[i], 1);
+      }
+    }
+    create_close(&sb, l_key, 3);
+    rc = gdefssql_cx_exec(c, &sb);
+    gdefssql_sb_free(&sb);
+    if (rc == GDEFSTOR_OK) {
+      rc = record(c, tno, g, 0, GDEFSSQL_ROLE_COPY, t, 0);
+    }
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < p->ncols; i++) {
+    const Want * w = &p->cols[i];
+    char name[GDEFSSQL_NAME_CAP];
+    if (w->grp != g || !w->copied) {
+      continue;
+    }
+    if (have(cat, g, w->col, GDEFSSQL_ROLE_COPY_VALUE) == NULL) {
+      if (!made) {
+        int pass;
+        int passes = gdefssql_has_folded(w->type, 0) ? 2 : 1;
+        for (pass = 0; rc == GDEFSTOR_OK && pass < passes; pass++) {
+          GDEFSSQL_Sb sb;
+          gdefssql_sb_init(&sb, c->b->alloc, &c->b->d, c->qual);
+          gdefssql_sb_kw(&sb, "ALTER TABLE ");
+          gdefssql_sb_table(&sb, t);
+          gdefssql_sb_kw(&sb, " ADD COLUMN ");
+          gdefssql_name_column(name, w->col,
+              pass == 0 ? GDEFSSQL_COLUMN_VALUE : GDEFSSQL_COLUMN_FOLDED);
+          gdefssql_sb_ident(&sb, name);
+          gdefssql_sb_kw(&sb, " ");
+          gdefssql_sb_type(&sb,
+              pass == 0 ? gdefssql_value_coltype(w->type, 0)
+                        : GDEFSSQL_COL_TEXT);
+          rc = gdefssql_cx_exec(c, &sb);
+          gdefssql_sb_free(&sb);
+        }
+      }
+      if (rc == GDEFSTOR_OK) {
+        gdefssql_name_column(name, w->col, 0);
+        rc = record(c, tno, g, w->col, GDEFSSQL_ROLE_COPY_VALUE, name,
+            w->type);
+      }
+    }
+    if (rc == GDEFSTOR_OK &&
+        have(cat, g, w->col, GDEFSSQL_ROLE_COPY_INDEX) == NULL) {
+      rc = add_index(c, tno, w, GDEFSSQL_ROLE_COPY_INDEX);
+    }
+  }
+  return rc;
+}
+
 /* The step of index @p at over two fields: recorded pending, as any index is.
  * One the declaration stops naming is kept, like every other object. */
 static GDEFSTOR_Result pair_step(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
@@ -975,6 +1093,15 @@ GDEFSTOR_Result gdefssql_type_steps(GDEFSSQL_Cx * c, uint32_t tno,
     if (have(&cat, p.cols[i].grp, 0, GDEFSSQL_ROLE_GROUP) != NULL &&
         have(&cat, p.cols[i].grp, p.cols[i].col, GDEFSSQL_ROLE_VALUE) == NULL) {
       rc = add_column(c, tno, &p.cols[i]);
+    }
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < p.ngroups; i++) {
+    size_t k;
+    for (k = 0; k < p.ncols; k++) {
+      if (p.cols[k].grp == p.groups[i] && p.cols[k].copied) {
+        rc = copy_table(c, &cat, &p, tno, p.groups[i]);
+        break;
+      }
     }
   }
   for (i = 0; rc == GDEFSTOR_OK && i < p.ncols; i++) {
@@ -1146,7 +1273,8 @@ static GDEFSTOR_Result pending_rows(GDEFSSQL_Cx * c, Pend ** out,
                                       k[3] > GDEFSSQL_ROLE_TENANT_INDEX) &&
                                      k[3] != GDEFSSQL_ROLE_BLIND_INDEX &&
                                      k[3] != GDEFSSQL_ROLE_BLIND_SUBJECT &&
-                                     k[3] != GDEFSSQL_ROLE_PAIR_INDEX))) {
+                                     k[3] != GDEFSSQL_ROLE_PAIR_INDEX &&
+                                     k[3] != GDEFSSQL_ROLE_COPY_INDEX))) {
       rc = GDEFSTOR_ERR_CORRUPT;
     }
     if (rc == GDEFSTOR_OK && n == cap) {
@@ -1273,7 +1401,7 @@ GDEFSTOR_Result gdefssql_index_sweep(GDEFSSQL_Cx * c, size_t * out_left) {
     }
     if (rc == GDEFSTOR_OK) {
       rc = create_index(c, def.unique, def.index, def.table, def.cols,
-          def.ncols);
+          def.ncols, def.nulls_first);
     }
     if (rc != GDEFSTOR_OK) {
       /* A failed build leaves its index pending (and, on an engine that

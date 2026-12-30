@@ -34,6 +34,9 @@
 #define gdefssql_c_next_alias GHOTIIO_DEFSSQL(gdefssql_c_next_alias)
 #define gdefssql_c_node GHOTIIO_DEFSSQL(gdefssql_c_node)
 #define gdefssql_c_refuse GHOTIIO_DEFSSQL(gdefssql_c_refuse)
+#define gdefssql_c_saved_copy GHOTIIO_DEFSSQL(gdefssql_c_saved_copy)
+#define gdefssql_c_copy_table GHOTIIO_DEFSSQL(gdefssql_c_copy_table)
+#define gdefssql_c_seek GHOTIIO_DEFSSQL(gdefssql_c_seek)
 #define gdefssql_c_resolve_field GHOTIIO_DEFSSQL(gdefssql_c_resolve_field)
 #define gdefssql_c_field_source GHOTIIO_DEFSSQL(gdefssql_c_field_source)
 #define gdefssql_c_in_rows GHOTIIO_DEFSSQL(gdefssql_c_in_rows)
@@ -54,6 +57,9 @@ typedef struct Scope {
   uint32_t tno;
   char e[GDEFSSQL_NAME_CAP]; /* the entity table's alias */
   char n[GDEFSSQL_NAME_CAP]; /* the newest state's alias */
+  /* What the type's translated, indexed fields are read from in a filter or
+   * sort key; NULL: the current tables. */
+  const GDEFSSQL_CopyUse * use;
 } Scope;
 
 struct Qc;
@@ -80,6 +86,10 @@ typedef struct Qc {
   const GDEFSTOR_ModelPlan * plan;
   const uint32_t * tnos;
   size_t ntnos;
+  const GDEFSSQL_CopyUse * uses; /* parallel to tnos, or NULL */
+  /* What is being written is a filter or a sort key: it may read a copy. A
+   * value shown, a field condition, a test column or a trim may not. */
+  int reads_copies;
   GDEFSSQL_Sb * sb;
   unsigned alias;
   size_t exists_at;
@@ -111,6 +121,8 @@ typedef struct Src {
   size_t items_of; /* localized: the field whose items are in grp */
   size_t list;     /* localized: the outermost per-language field over it */
   int empty; /* EMPTY_IF_NONE: no value reads as the empty text */
+  int copied;   /* a saved language copy holds the field */
+  uint32_t fid; /* its id */
   /* SCALAR */
   const char * alias;
   const char * column;
@@ -138,6 +150,15 @@ typedef struct Item {
   char top[GDEFSSQL_NAME_CAP];
 } Item;
 
+/* The copy to read field @p f from where the statement may read one, or
+ * NULL. */
+const GDEFSSQL_CopyUse * gdefssql_c_saved_copy(const Qc * q, const Src * f);
+/* The copy table of field @p f's group. */
+void gdefssql_c_copy_table(const Src * f, char out[GDEFSSQL_NAME_CAP]);
+/* Comparison @p n of field @p f of @p here with constants, as a set of
+ * entities an index gives: `(<here>.rid IN (...))`. */
+void gdefssql_c_seek(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
+    const Src * f);
 void gdefssql_c_refuse(Qc * q, GDEFSTOR_Result rc);
 void gdefssql_c_next_alias(Qc * q, char out[GDEFSSQL_NAME_CAP]);
 /* A `where`-form predicate (or, with Qc::path, a path one: @p here NULL). */
@@ -189,7 +210,7 @@ typedef struct GDEFSSQL_NestedSlot {
  * row with pos 0 carries only the total of a page past the end. */
 GDEFSTOR_Result gdefssql_compile_nested(const GDEFSSQL_Dialect * d,
     const char * qual, const GDEFSTOR_ModelNestedPlan * plan,
-    const uint32_t * tnos, size_t ntnos, GDEFSSQL_Sb * sb,
-    GDEFSSQL_NestedSlot ** out_slots);
+    const uint32_t * tnos, size_t ntnos, const GDEFSSQL_CopyUse * copies,
+    GDEFSSQL_Sb * sb, GDEFSSQL_NestedSlot ** out_slots);
 
 #endif

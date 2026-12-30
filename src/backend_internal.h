@@ -99,7 +99,12 @@ void gdefssql_st_close(GDEFSSQL_St * s);
 
 /* dss_counter: advance @p which ("next_row", "next_type", "cseq") by one and
  * return the value it had (next_row, next_type) or has now (cseq). */
-enum { GDEFSSQL_COUNTER_ROW, GDEFSSQL_COUNTER_TYPE, GDEFSSQL_COUNTER_CSEQ };
+enum {
+  GDEFSSQL_COUNTER_ROW,
+  GDEFSSQL_COUNTER_TYPE,
+  GDEFSSQL_COUNTER_CSEQ,
+  GDEFSSQL_COUNTER_COPY
+};
 GDEFSTOR_Result gdefssql_cx_counter(GDEFSSQL_Cx * c, int which,
     uint64_t * out);
 

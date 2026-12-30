@@ -292,11 +292,14 @@ inline bool KnownIdent(const std::string & s) {
       /* story S6a2 */
       "lang", "langs", "srclang", "srev",
       /* story S11 */
-      "stamp"};
+      "stamp",
+      /* saved language copies */
+      "last_copy", "dss_copywant", "dss_copylang", "dss_copy", "chain",
+      "translated", "source", "cno", "cols", "cursor", "ready", "dropped"};
   if (fixed.count(s) != 0) {
     return true;
   }
-  /* t<n>_[esrn], t<n>p, t<n>_[gc]<n>, t<n>_[ij]<n>_<n>, t<n>_b[ms], t<n>_p<n>_<n>, v<n>[sf],
+  /* t<n>_[esrn], t<n>p, t<n>_[gcl]<n>, t<n>_[ijk]<n>_<n>, t<n>_b[ms], t<n>_p<n>_<n>, v<n>[sf],
    * a<n>, r<n> (a translation's join), s<n>.
    * Matched by hand: GCC 16's std::regex trips -Wmaybe-uninitialized under
    * the sanitizers. */
@@ -340,11 +343,11 @@ inline bool KnownIdent(const std::string & s) {
       return i + 1 == s.size() ||
              (i + 2 == s.size() && (s[i + 1] == 'm' || s[i + 1] == 's'));
     }
-    if (s[i] == 'g' || s[i] == 'c') {
+    if (s[i] == 'g' || s[i] == 'c' || s[i] == 'l') {
       i++;
       return digits() && i == s.size();
     }
-    if (s[i] == 'i' || s[i] == 'j' || s[i] == 'p') {
+    if (s[i] == 'i' || s[i] == 'j' || s[i] == 'k' || s[i] == 'p') {
       i++;
       if (!digits() || i >= s.size() || s[i] != '_') {
         return false;
