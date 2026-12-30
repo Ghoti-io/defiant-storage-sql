@@ -269,7 +269,7 @@ inline const std::set<std::string> & Keywords() {
       "ALTER", "ADD", "COLUMN", "RETURNING", "CONFLICT", "DO", "EXCLUDED",
       "DUPLICATE", "CONCURRENTLY", "SCHEMA", "DROP", "SAVEPOINT", "ROLLBACK",
       "TO", "COALESCE", "NULLIF", "UNION", "ALL", "CASE", "WHEN", "THEN",
-      "ELSE", "END", "CROSS", "LATERAL"};
+      "ELSE", "END", "CROSS", "LATERAL", "DISTINCT"};
   return k;
 }
 
@@ -545,6 +545,7 @@ struct Order {
 };
 
 struct Select {
+  bool distinct = false;
   std::vector<ExprP> items;
   std::vector<From> from;
   ExprP where;
@@ -629,7 +630,13 @@ class Parser {
         Want("ON");
         s.table = TableName();
         Punct("(");
-        s.names = Names();
+        do {
+          s.names.push_back(Id());
+          /* A sort order an index is declared in (index_nulls_first). */
+          if (Kw("NULLS")) {
+            Want("FIRST");
+          }
+        } while (IsPunct(",") && Next());
         Punct(")");
       }
     } else if (Kw("SAVEPOINT")) {
@@ -913,6 +920,7 @@ class Parser {
   std::shared_ptr<Select> SelectBody() {
     auto s = std::make_shared<Select>();
     Want("SELECT");
+    s->distinct = Kw("DISTINCT");
     do {
       s->items.push_back(Operand());
     } while (IsPunct(",") && Next());
@@ -1346,6 +1354,26 @@ inline Result RunSelect(const Ctx & c, const Select & s, std::vector<Frame> & fr
       }
       return false;
     });
+  }
+  if (s.distinct) {
+    std::vector<OutRow> kept;
+    for (auto & row : out) {
+      bool seen = false;
+      for (const auto & k : kept) {
+        bool same = k.vals.size() == row.vals.size();
+        for (size_t i = 0; same && i < row.vals.size(); i++) {
+          const Val & x = k.vals[i];
+          const Val & y = row.vals[i];
+          same = x.k == V_NULL || y.k == V_NULL ? x.k == y.k
+                                                : Compare(x, y) == 0;
+        }
+        seen = seen || same;
+      }
+      if (!seen) {
+        kept.push_back(std::move(row));
+      }
+    }
+    out = std::move(kept);
   }
   size_t first = 0;
   size_t n = out.size();

@@ -32,6 +32,7 @@
 #include "test_util.h"
 
 #include <random>
+#include <regex>
 
 using namespace tu;
 
@@ -784,6 +785,192 @@ TEST_F(Compile, ATestColumnAndAFieldConditionReadNoCopy) {
   EXPECT_EQ(std::string::npos, text.find("t1_l0")) << text;
   gdefssql_compiled_free(c);
   gdefstor_type_free(types[0]);
+}
+
+/* ---- a copy never costs a statement the engine would have taken --------- */
+
+/* What a statement compiled to: its text and how many parameters it takes. */
+struct Sized {
+  GDEFSSQL_Result rc = GDEFSSQL_ERR_INTERNAL;
+  std::string text;
+  size_t binds = 0;
+};
+
+static Sized SizedOf(GDEFSSQL_Compiled * c, GDEFSSQL_Result rc, size_t index) {
+  Sized out;
+  out.rc = rc;
+  if (rc == GDEFSSQL_OK) {
+    const char * t = nullptr;
+    size_t n = 0;
+    EXPECT_EQ(GDEFSSQL_OK, gdefssql_compiled_text(c, index, &t, &n));
+    out.text.assign(t, n);
+    out.binds = gdefssql_compiled_bind_count(c, index);
+  }
+  gdefssql_compiled_free(c);
+  return out;
+}
+
+static std::vector<V> Many(int n) {
+  std::vector<V> many;
+  for (int i = 0; i < n; i++) {
+    many.push_back(Txt("v" + std::to_string(i)));
+  }
+  return many;
+}
+
+static const char * const kCopied =
+    "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20";
+
+/* A sort by a copied field beside one by a field with no copy joins both the
+ * translations and the copy. */
+TEST_F(Compile, AFlatStatementACopyWouldPutOverALimitIsCompiledWithoutOne) {
+  Open(sqlstub::StdDialect(), false);
+  Q b;
+  static const GDEFSTOR_QueryLanguage fr = {"fr", 2};
+  GDEFSTOR_QuerySort s[2] = {Sort(b.FieldOp("number"), 0),
+      Sort(b.FieldOp("weight"), 0)};
+  /* One constant list holds at most GDEFSTOR_QUERY_MAX_TEXTS. */
+  const GDEFSTOR_QueryNode * sku =
+      b.Cmp(GDEFSTOR_QUERY_IN, b.FieldOp("lines.sku"), b.Vals(Many(200)));
+  GDEFSTOR_Query q = Query(b.Op(GDEFSTOR_QUERY_AND, {sku, sku, sku}), s, 2);
+  q.languages = &fr;
+  q.language_count = 1;
+  Planned p;
+  PlanOf(rig.store, "shop.order", q, 0, p);
+  const std::string ids = kCopied;
+  const GDEFSSQL_CopyUse use = {GDEFSSQL_COPY_SAVED, 7, ids.data(),
+      ids.size()};
+  auto compile = [&](const GDEFSSQL_CopyUse * copies, size_t max_binds) {
+    GDEFSSQL_Dialect d = sqlstub::StdDialect();
+    d.max_binds = max_binds;
+    GDEFSSQL_Compiled * c = nullptr;
+    GDEFSSQL_Result rc = gdefssql_query_compile(&d, nullptr, &p.plan,
+        p.tnos.data(), p.tnos.size(), copies, nullptr, &c);
+    return SizedOf(c, rc, GDEFSSQL_COMPILED_PAGE);
+  };
+  const Sized plain = compile(nullptr, 32766);
+  const Sized copy = compile(&use, 32766);
+  ASSERT_EQ(GDEFSSQL_OK, plain.rc);
+  ASSERT_EQ(GDEFSSQL_OK, copy.rc);
+  ASSERT_LT(plain.binds, copy.binds);
+  ASSERT_NE(std::string::npos, copy.text.find("t1_l0")) << copy.text;
+  const Sized limited = compile(&use, plain.binds);
+  ASSERT_EQ(GDEFSSQL_OK, limited.rc);
+  EXPECT_EQ(plain.text, limited.text);
+  EXPECT_EQ(std::string::npos, limited.text.find("t1_l0")) << limited.text;
+}
+
+/* A nested base of orders, one node, for the two tests below. */
+struct OneNode {
+  GDEFSTOR_Type * types[1] = {nullptr};
+  GDEFSTOR_NestedTarget target;
+  GDEFSTOR_NestedSort sort;
+  GDEFSTOR_NestedNode node;
+  GDEFSTOR_NestedQuery query;
+  GDEFSTOR_ModelNestedPlan plan;
+  void Build(GDEFSTOR_Store * store, const GDEFSTOR_QueryOperand & key,
+      const GDEFSTOR_QueryNode * require) {
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_get(store, kTenant, 2, "shop.order",
+        10, &types[0]));
+    std::memset(&target, 0, sizeof target);
+    target.size = sizeof target;
+    target.type = "shop.order";
+    target.type_len = 10;
+    std::memset(&sort, 0, sizeof sort);
+    sort.size = sizeof sort;
+    sort.key = key;
+    std::memset(&node, 0, sizeof node);
+    node.size = sizeof node;
+    node.kind = GDEFSTOR_NESTED_BASE;
+    node.targets = &target;
+    node.target_count = 1;
+    node.require = require;
+    node.sorts = &sort;
+    node.sort_count = 1;
+    std::memset(&query, 0, sizeof query);
+    query.size = sizeof query;
+    query.nodes = &node;
+    query.node_count = 1;
+    query.limit = 10;
+    std::memset(&plan, 0, sizeof plan);
+    plan.alloc = gdefssql_allocator_default();
+    plan.query = &query;
+    plan.types = types;
+    plan.type_count = 1;
+  }
+  Sized Compile(const GDEFSSQL_CopyUse * copies, size_t max_binds) {
+    GDEFSSQL_Dialect d = sqlstub::StdDialect();
+    d.max_binds = max_binds;
+    const uint32_t tnos[1] = {1};
+    GDEFSSQL_Compiled * c = nullptr;
+    GDEFSSQL_Result rc = gdefssql_nested_compile(&d, nullptr, &plan, tnos, 1,
+        copies, nullptr, &c);
+    return SizedOf(c, rc, 0);
+  }
+  ~OneNode() {
+    gdefstor_type_free(types[0]);
+  }
+};
+
+/* The seek a `require` adds binds its constants a second time, with a copy
+ * and, where the shared rows are read, without one. */
+TEST_F(Compile, ASeekThatWouldPassALimitIsLeftOut) {
+  Open(sqlstub::StdDialect(), false);
+  Q b;
+  static const GDEFSTOR_QueryLanguage fr = {"fr", 2};
+  const GDEFSTOR_QueryNode * among =
+      b.Cmp(GDEFSTOR_QUERY_IN, b.FieldOp("number"), b.Vals(Many(200)));
+  OneNode f;
+  f.Build(rig.store, b.FieldOp("number"),
+      b.Op(GDEFSTOR_QUERY_AND, {among, among, among}));
+  const std::string ids = kCopied;
+  const GDEFSSQL_CopyUse saved = {GDEFSSQL_COPY_SAVED, 7, ids.data(),
+      ids.size()};
+  const GDEFSSQL_CopyUse shared = {GDEFSSQL_COPY_SHARED, 0, nullptr, 0};
+  const struct {
+    const char * what;
+    const GDEFSSQL_CopyUse * use;
+    size_t languages;
+  } cases[] = {{"a saved copy", &saved, 1}, {"the shared rows", &shared, 1},
+      {"no language", nullptr, 0}};
+  for (const auto & one : cases) {
+    f.query.languages = one.languages == 0 ? nullptr : &fr;
+    f.query.language_count = one.languages;
+    const Sized roomy = f.Compile(one.use, 32766);
+    ASSERT_EQ(GDEFSSQL_OK, roomy.rc) << one.what;
+    /* One parameter short of the whole statement: the seeks go, and their 600
+     * constants with them. */
+    const Sized limited = f.Compile(one.use, roomy.binds - 1);
+    ASSERT_EQ(GDEFSSQL_OK, limited.rc) << one.what;
+    ASSERT_LE(limited.binds + 600, roomy.binds) << one.what;
+    EXPECT_EQ(std::string::npos, limited.text.find("t1_l0")) << limited.text;
+  }
+}
+
+/* The base walks its sort key's index only where nothing narrows it, be the
+ * narrowing on a field with a copy or with none. */
+TEST_F(Compile, ARequireThatNarrowsLeavesTheSortIndexAlone) {
+  Open(sqlstub::StdDialect(), false);
+  Q b;
+  static const GDEFSTOR_QueryLanguage fr = {"fr", 2};
+  const std::string ids = kCopied;
+  const GDEFSSQL_CopyUse use = {GDEFSSQL_COPY_SAVED, 7, ids.data(),
+      ids.size()};
+  const std::regex walk("FROM \"t1_l0\" \"a[0-9]+\" CROSS JOIN \"t1_e\"");
+  const GDEFSTOR_QueryNode * const requires_[2] = {nullptr,
+      b.Cmp(GDEFSTOR_QUERY_EQ, b.FieldOp("due"),
+          b.Vals({Num(GDEFSTOR_FIELD_DATE, 1)}))};
+  for (const GDEFSTOR_QueryNode * require : requires_) {
+    OneNode f;
+    f.Build(rig.store, b.FieldOp("number"), require);
+    f.query.languages = &fr;
+    f.query.language_count = 1;
+    f.query.skip_total = 1;
+    const Sized out = f.Compile(&use, 32766);
+    ASSERT_EQ(GDEFSSQL_OK, out.rc);
+    EXPECT_EQ(require == nullptr, std::regex_search(out.text, walk))
+        << out.text;
+  }
 }
 
 /* ---- the nested statement ------------------------------------------------ */

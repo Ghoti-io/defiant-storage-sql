@@ -596,10 +596,10 @@ plant seek-under-or src/nested.c testConformance \
   'ModelCopiesQuery.EveryCopyStateAnswersAlike' \
   '  if (n->op == GDEFSTOR_QUERY_AND) {
     for (i = 0; n->children != NULL && i < n->child_count; i++) {
-      found += seeks(' \
+      seeks(' \
   '  if (n->op == GDEFSTOR_QUERY_AND || n->op == GDEFSTOR_QUERY_OR) {
     for (i = 0; n->children != NULL && i < n->child_count; i++) {
-      found += seeks('
+      seeks('
 
 # A test column is answered from a copy.
 plant test-column-reads-copy src/nested.c testQuery \

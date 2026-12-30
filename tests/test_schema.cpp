@@ -31,6 +31,7 @@
 #include "size_structs.h"
 #include "test_util.h"
 
+#include <algorithm>
 #include <random>
 #include <set>
 
@@ -116,6 +117,29 @@ TEST_F(Schema, ANestedDeclarationYieldsTheDocumentedTables) {
       EXPECT_TRUE(l.in_txn) << l.text;
     }
   }
+}
+
+/* A dialect with a word for "no value first" has it on the value column of
+ * the two indexes a sort reads in order: the current one and the copy's. */
+TEST_F(Schema, AValueIndexPutsNoValueFirstInTheDialectsWords) {
+  GDEFSSQL_Dialect d = sqlstub::StdDialect();
+  d.index_nulls_first = " NULLS FIRST";
+  Open(d);
+  size_t from = Mark();
+  ASSERT_EQ(GDEFSTOR_OK, Declare(rig.store, "shop.page",
+      {Field("title", T, IDX | GDEFSTOR_FIELD_TRANSLATABLE)}));
+  std::vector<std::string> built;
+  for (const std::string & s : DdlSince(*rig.engine, from)) {
+    if (s.find("\"t1_i0_0\"") != std::string::npos ||
+        s.find("\"t1_k0_0\"") != std::string::npos) {
+      built.push_back(s);
+    }
+  }
+  std::sort(built.begin(), built.end());
+  const std::vector<std::string> want = {
+      "CREATE INDEX IF NOT EXISTS \"t1_i0_0\" ON \"t1_c0\" (\"v0\" NULLS FIRST, \"lang\", \"ent\")",
+      "CREATE INDEX IF NOT EXISTS \"t1_k0_0\" ON \"t1_l0\" (\"cno\", \"v0\" NULLS FIRST, \"ent\")"};
+  EXPECT_EQ(want, built);
 }
 
 /* An index over two fields is one object, whichever way round a later

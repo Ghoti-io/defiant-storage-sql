@@ -923,9 +923,6 @@ static void branch(Qc * q, const Src * f, const Cond * c, size_t k) {
   condition(q, f, c, it.a);
 }
 
-/* owner.rid IN (SELECT ...): some item shown of the field's group satisfies
- * the condition. A select for each place the value shown can be, each able to
- * use the column's index. */
 /* Whether @p c compares @p f with constants: what a saved copy answers. */
 static int against_constants(const Src * f, const Cond * c) {
   return c->op != 0 && (c->l == f ? c->r : c->l)->kind == SRC_VALUES;
@@ -945,6 +942,9 @@ static void copy_rows(Qc * q, const Src * f, const GDEFSSQL_CopyUse * u,
   gdefssql_sb_int(q->sb, (int64_t)u->number);
 }
 
+/* owner.rid IN (SELECT ...): some item shown of the field's group satisfies
+ * the condition. A select for each place the value shown can be, each able to
+ * use the column's index, or the one select of a saved copy. */
 static void member(Qc * q, const Src * f, const Cond * c) {
   const GDEFSSQL_CopyUse * u = gdefssql_c_saved_copy(q, f);
   size_t k;

@@ -78,8 +78,11 @@ Per tenant:
 | `dss_copylang` | `tno`, `lang` TEXT, `translated`, `source` BOOLEAN: a language a type has been written in | `tno, lang` |
 | `dss_copy` | `tno`, `cno`, `chain` TEXT, `cols` TEXT (the field ids held), `cursor` (the last record built), `ready`, `dropped` BOOLEAN | `tno, cno` |
 
-The last four are truth, all of them: `rebuild` never touches them. They have
-no secondary index: a record is read and listed by its key, a counter by its
+`dss_record`, `dss_seq`, `dss_outbox` and `dss_outbox_id` are truth, all of
+them: `rebuild` never touches them. The three `dss_copy...` tables serve the
+saved language copies, which are derived: `rebuild` recomputes `dss_copylang`,
+makes every copy of `dss_copy` again under a new number and keeps the chains of
+`dss_copywant`. None of the seven has a secondary index: a record is read and listed by its key, a counter by its
 key, a claim by the stream's prefix of the outbox's key (and its live-lease
 check reads the stream's undelivered rows, which delivery deletes), and a
 delivery or a failure finds its row through `dss_outbox_id`.

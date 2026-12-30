@@ -3583,19 +3583,23 @@ static GDEFSTOR_Result copy_entities(Cx * c, const char * table,
   Sb sb;
   St s;
   GDEFSSQL_Datum n = dint((int64_t)number);
-  uint64_t last = 0;
-  size_t seen = 0;
   int row = 0;
   GDEFSTOR_Result rc;
   sb_open(&sb, c);
-  gdefssql_sb_kw(&sb, "SELECT ");
+  /* Limited in the statement: a client may hold a whole result, and a copy
+   * has a row for every item of every record. */
+  gdefssql_sb_kw(&sb, "SELECT DISTINCT ");
   gdefssql_sb_col(&sb, "a0", "ent");
   from(&sb, table);
   where_eq(&sb, " WHERE ", "cno", &n);
   gdefssql_sb_kw(&sb, " ORDER BY ");
   gdefssql_sb_col(&sb, "a0", "ent");
+  gdefssql_sb_kw(&sb, " LIMIT ");
+  gdefssql_sb_int(&sb, max < INT64_MAX ? (int64_t)max + 1 : INT64_MAX);
+  gdefssql_sb_kw(&sb, " OFFSET ");
+  gdefssql_sb_int(&sb, 0);
   rc = gdefssql_st_open(c, &sb, &s);
-  while (rc == GDEFSTOR_OK && seen <= max) {
+  while (rc == GDEFSTOR_OK) {
     int64_t ent = 0;
     rc = gdefssql_st_step(&s, &row);
     if (rc != GDEFSTOR_OK || !row) {
@@ -3605,10 +3609,8 @@ static GDEFSTOR_Result copy_entities(Cx * c, const char * table,
     if (rc == GDEFSTOR_OK && ent <= 0) {
       rc = GDEFSTOR_ERR_CORRUPT;
     }
-    if (rc == GDEFSTOR_OK && (uint64_t)ent != last) {
-      last = (uint64_t)ent;
-      seen += 1;
-      rc = rids_add(c, out, last);
+    if (rc == GDEFSTOR_OK) {
+      rc = rids_add(c, out, (uint64_t)ent);
     }
   }
   gdefssql_st_close(&s);
