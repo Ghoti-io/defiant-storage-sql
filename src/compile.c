@@ -1747,6 +1747,7 @@ static void driven_entity(Qc * q, const Scope * inner) {
 typedef struct Arm {
   const Seek * seek;
   unsigned empty; /* bit k: tie k is in its empty-value case */
+  unsigned nulls; /* bit k: in it, the column is NULL and not the empty text */
   const Leaf * driver; /* the constant left plain where no tie is, or NULL */
   int driven; /* something is sought: every other leaf is fenced */
   int paired; /* two leaves are left plain, an index being over both */
@@ -1784,13 +1785,27 @@ static void tie_plain(Qc * q, const Leaf * tie, const Scope * inner,
   scalar(q, &o);
 }
 
-/* The tie in the other arm: the column is the empty text, or reads as it. */
-static void tie_empty(Qc * q, const Leaf * tie, const Scope * inner,
+/* The tie in the other arm: the column is the empty text, or reads as it.
+ * Where the column is one of two an index is over, the two ways are two arms,
+ * each a plain equality the index serves: an OR on it would leave the index
+ * reading every row of the other column's value. */
+static void tie_empty(Qc * q, const Arm * a, unsigned k, const Scope * inner,
     const Scope * outer) {
+  const Leaf * tie = a->seek->tie[k];
   Src f;
   Src o;
   split(q, tie->n, inner, outer, &f, &o);
   if (failed(q)) {
+    return;
+  }
+  if (a->paired) {
+    field_col(q, q->row, &f);
+    if ((a->nulls & (1u << k)) != 0) {
+      gdefssql_sb_kw(q->sb, " IS NULL");
+    } else {
+      gdefssql_sb_kw(q->sb, " = ");
+      empty_param(q);
+    }
     return;
   }
   gdefssql_sb_kw(q->sb, "(");
@@ -1863,7 +1878,7 @@ static void conjunct(Qc * q, const Arm * a, const GDEFSTOR_QueryNode * n,
         truth(q, 1);
         return;
       } else {
-        tie_empty(q, t, inner, outer);
+        tie_empty(q, a, k, inner, outer);
         return;
       }
     } else {
@@ -1891,7 +1906,7 @@ static void conjunct(Qc * q, const Arm * a, const GDEFSTOR_QueryNode * n,
     gdefssql_sb_kw(q->sb, "CASE WHEN ");
   }
   if (empty_tie >= 0) {
-    tie_empty(q, a->seek->tie[empty_tie], inner, outer);
+    tie_empty(q, a, (unsigned)empty_tie, inner, outer);
   } else {
     node(q, n, inner, outer, depth);
   }
@@ -1914,7 +1929,7 @@ static void join_condition(Qc * q, const Arm * a, const Scope * inner,
       continue;
     }
     if ((a->empty & (1u << k)) != 0) {
-      tie_empty(q, t, inner, outer);
+      tie_empty(q, a, k, inner, outer);
     } else {
       split(q, t->n, inner, outer, &f, &o);
       if (failed(q)) {
@@ -1943,7 +1958,7 @@ static void join_condition(Qc * q, const Arm * a, const Scope * inner,
 /* One EXISTS over the inner type, its flat fields read from one row: the arm
  * in which the ties of @p empty are in their empty-value case. */
 static void seek_arm(Qc * q, const Seek * seek, unsigned empty,
-    const GDEFSTOR_QueryNode * child, const Scope * base,
+    unsigned nulls, const GDEFSTOR_QueryNode * child, const Scope * base,
     const Scope * outer, size_t depth) {
   Scope inner = *base;
   char row[GDEFSSQL_NAME_CAP];
@@ -1958,6 +1973,7 @@ static void seek_arm(Qc * q, const Seek * seek, unsigned empty,
   memset(values, 0, sizeof values);
   a.seek = seek;
   a.empty = empty;
+  a.nulls = nulls;
   a.paired = seek->tie[1] != NULL || seek->with != NULL;
   for (k = 0; k < 2; k++) {
     const Leaf * tie = seek->tie[k];
@@ -2132,7 +2148,9 @@ static void empty_guard(Qc * q, const Leaf * tie, const Scope * base,
  * both are left plain. With a non-empty constant for one (S then meets it
  * only where r.v is that value, NULL included) nothing else changes. With two
  * ties each is such an `or`, the arms are its four choices, each guard as
- * above, and both columns are sought in every arm.
+ * above, and both columns are sought in every arm. In such an arm a column
+ * that reads NULL as '' is asked for '' and for NULL apart, the EXISTS being
+ * distributed over that `or` too.
  */
 static void write_exists(Qc * q, const GDEFSTOR_QueryNode * n,
     const Scope * base, const Scope * here, size_t depth);
@@ -2174,6 +2192,8 @@ static void write_exists(Qc * q, const GDEFSTOR_QueryNode * n,
   Scope probe;
   Seek seek;
   unsigned empty;
+  unsigned nulls;
+  unsigned can_null;
   memset(&seek, 0, sizeof seek);
   probe = inner;
   survey(q, n->children[0], &probe, here, 1, depth + 1, &seek);
@@ -2192,12 +2212,12 @@ static void write_exists(Qc * q, const GDEFSTOR_QueryNode * n,
   }
   seek_choose(inner.type, &seek);
   if (seek.tie[0] == NULL) {
-    seek_arm(q, &seek, 0, n->children[0], &inner, here, depth);
+    seek_arm(q, &seek, 0, 0, n->children[0], &inner, here, depth);
     return;
   }
   /* One arm for each choice, per tie, of the value or the empty-value case. */
   gdefssql_sb_kw(q->sb, "(");
-  seek_arm(q, &seek, 0, n->children[0], &inner, here, depth);
+  seek_arm(q, &seek, 0, 0, n->children[0], &inner, here, depth);
   for (empty = 1; empty < 4; empty++) {
     unsigned k;
     int possible = 1;
@@ -2217,8 +2237,27 @@ static void write_exists(Qc * q, const GDEFSTOR_QueryNode * n,
         gdefssql_sb_kw(q->sb, " AND ");
       }
     }
-    seek_arm(q, &seek, empty, n->children[0], &inner, here, depth);
-    gdefssql_sb_kw(q->sb, ")");
+    /* Where two columns are sought, a column that reads NULL as the empty
+     * text is asked for each in an arm of its own (tie_empty()). */
+    can_null = 0;
+    for (k = 0; k < 2; k++) {
+      if ((empty & (1u << k)) != 0 && seek.tie[k]->inner_empty &&
+          (seek.tie[1] != NULL || seek.with != NULL)) {
+        can_null |= 1u << k;
+      }
+    }
+    if (can_null != 0) {
+      gdefssql_sb_kw(q->sb, "(");
+    }
+    seek_arm(q, &seek, empty, 0, n->children[0], &inner, here, depth);
+    for (nulls = 1; nulls <= can_null; nulls++) {
+      if ((nulls & ~can_null) != 0) {
+        continue;
+      }
+      gdefssql_sb_kw(q->sb, " OR ");
+      seek_arm(q, &seek, empty, nulls, n->children[0], &inner, here, depth);
+    }
+    gdefssql_sb_kw(q->sb, can_null != 0 ? "))" : ")");
   }
   gdefssql_sb_kw(q->sb, ")");
 }

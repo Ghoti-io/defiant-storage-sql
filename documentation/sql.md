@@ -434,8 +434,14 @@ non-empty constants. Each form asks what the single seek asks:
   rest` is its distribution over both `OR`s: four arms, `(A1,B1)`,
   `(gA, A2,B1)`, `(gB, A1,B2)`, `(gA, gB, A2,B2)`, one left out where its tie
   has neither flag. Where both ties are fields of the record, both lists
-  drive the join. In an arm, `A2`'s column test `(r.v = '' OR r.v IS NULL)`
-  is left plain too.
+  drive the join.
+
+  Where two columns are sought and `A2`'s column is NULL-reading, its test is
+  not written `(r.v = '' OR r.v IS NULL)`: an `OR` on the column leaves the
+  index serving the other column alone, which reads every row of that value
+  for each record that has none. The `EXISTS` is written once for `r.v = ''`
+  and once for `r.v IS NULL`, `EXISTS (A AND (x OR y))` being
+  `EXISTS (A AND x) OR EXISTS (A AND y)`, each a seek of both columns.
 
 A tie along a path pairs with a constant only. Every other conjunct stays
 fenced, the relation's name among them.

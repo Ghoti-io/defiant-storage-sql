@@ -457,6 +457,13 @@ plant membership-pair-arms-dropped src/compile.c testConformance \
   '  for (empty = 1; empty < 4; empty++) {' \
   '  for (empty = 1; empty < 2; empty++) {'
 
+# Of two sought columns, the arm for the one that has no value left out: a
+# NULL column no longer reads as the empty text there.
+plant membership-pair-null-arm-dropped src/compile.c testConformance \
+  'ModelMembership.TwoTiesIndexedTogether' \
+  '    for (nulls = 1; nulls <= can_null; nulls++) {' \
+  '    for (nulls = 1; nulls <= 0 * can_null; nulls++) {'
+
 # The constant paired with a tie left out of the join that the outer field's
 # items drive: every row of the value is taken.
 plant membership-pair-partner-dropped src/compile.c testConformance \
