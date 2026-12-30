@@ -96,8 +96,15 @@ enum {
   GDEFSSQL_ROLE_BLIND_SUBJECT = 15, /* tN_bs on tN_b (subject) */
   /* tno 0: the tenant tables of story S6a, col 0 dss_record, col 1 dss_seq,
    * col 2 dss_outbox, col 3 dss_outbox_id */
-  GDEFSSQL_ROLE_SYSTEM = 16
+  GDEFSSQL_ROLE_SYSTEM = 16,
+  /* tN_pA_B on tN_c0 (vA, vB, lang, ent): an index over two root fields. Its
+   * record's grp is 0 and its col GDEFSSQL_PAIR_COL(A, B). */
+  GDEFSSQL_ROLE_PAIR_INDEX = 17
 };
+
+/* A two-field index's two columns as one dss_name.col. A declaration has at
+ * most GDEFSTOR_MODEL_MAX_FIELDS columns, far under 16 bits. */
+#define GDEFSSQL_PAIR_COL(a, b) (((uint32_t)(a) << 16) | (uint32_t)(b))
 
 /* dss_name.kind of a VALUE column: the field's logical type, plus this bit
  * for a personal field (whose value column holds ciphertext). */

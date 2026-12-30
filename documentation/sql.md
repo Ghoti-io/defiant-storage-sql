@@ -27,6 +27,7 @@ No identifier is built from caller text. Every identifier is one of:
 | `tN_gG`, `tN_cG` | type N's item versions and current items of group G |
 | `tNp` | unique index on `tN_e (pid)` |
 | `tN_iG_C` | index on `tN_cG (vC, lang, ent)` for an indexed field |
+| `tN_pA_B` | index on `tN_c0 (vA, vB, lang, ent)` for a declared index over two root fields |
 | `tN_jG_C` | index on `tN_gG (vCs)`, the subject of a personal field |
 | `tN_b` | type N's blind table (AD-14), for a type with a personal field |
 | `tN_bm`, `tN_bs` | indexes on `tN_b (fld, mac)` and `tN_b (subject)` |
@@ -50,7 +51,8 @@ column and index to what it holds: `role` is 1 entity, 2 state, 3 revision,
 column, 9 field index, 10 subject index, 11 the entity lookup `tNp`, 12 one
 of the tenant tables' two indexes (`tno` 0; `col` 0 `dss_type_tno`, 1
 `dss_entity_rid`), 13 the blind table, 14 its MAC index, 15 its subject
-index (the last three at `grp` 0, `col` 0), 16 one of the tenant tables of
+index (the last three at `grp` 0, `col` 0), 17 an index over two root fields (`grp` 0; `col` is the first column times
+65536 plus the second), 16 one of the tenant tables of
 story S6a (`tno` 0, `grp` 0; `col` 0 `dss_record`, 1 `dss_seq`, 2
 `dss_outbox`, 3 `dss_outbox_id`); `kind` is a value column's logical type, plus 256 for a
 personal field, and an index's 0 once it is built, 512 while it is pending
@@ -416,6 +418,28 @@ The dialect says how a subquery is kept as written
 (`GDEFSSQL_Dialect::exists_fence`), so that an engine which would flatten it
 and scan the relation does not.
 
+One column is sought, unless the row's type declares an index over two fields
+(`GDEFSTOR_TypeSpec::indexes`) and the conjuncts equate both. Then both are
+left as plain comparisons, so that the index serves them, in this order of
+preference: an outer tie and a non-empty constant; two outer ties; two
+non-empty constants. Each form asks what the single seek asks:
+
+- **A constant** `p`, not empty, as the second: `S` meets `{p}` only where
+  `r.v = p`, a NULL `r.v` included (it reads as `''`, which is not `p`), so
+  the plain comparison is the whole leaf. Where the outer value drives the
+  join, it is written in the join's condition beside the tie, since a filter
+  outside a fenced subquery is not sought.
+- **Two outer ties** `A` and `B`: each is `A1 OR (gA AND A2)`, the value arm
+  and the guarded empty-value arm above, so the `EXISTS` of `A AND B AND
+  rest` is its distribution over both `OR`s: four arms, `(A1,B1)`,
+  `(gA, A2,B1)`, `(gB, A1,B2)`, `(gA, gB, A2,B2)`, one left out where its tie
+  has neither flag. Where both ties are fields of the record, both lists
+  drive the join. In an arm, `A2`'s column test `(r.v = '' OR r.v IS NULL)`
+  is left plain too.
+
+A tie along a path pairs with a constant only. Every other conjunct stays
+fenced, the relation's name among them.
+
 ### The nested statement
 
 `nested_query` is one statement, the same text on every engine but for the
@@ -489,7 +513,8 @@ What S3 (SQLite) and S4 (Postgres) supply, and what they must know:
 - **Indexes.** A field filter is written as `a0.rid IN (SELECT c.ent ...
   WHERE c.lang = ? AND ...)` so that an engine can drive it from
   `tN_iG_C (vC, lang, ent)`, an equality reading only the entries of the
-  language it names;
+  language it names; `tN_pA_B (vA, vB, lang, ent)` answers two equalities of
+  one row;
   a sort on a root field uses `tN_c0` by its key `(ent, lang, ...)`; nothing
   relies on a partial index.
 - **Refusing a store it must not serve.** The backends check

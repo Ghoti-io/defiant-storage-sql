@@ -433,22 +433,38 @@ plant_control testConformance 'ModelMembership.*'
 # value grants nothing.
 plant membership-empty-arm-dropped src/compile.c testConformance \
   'ModelMembership.AColumnAgainstEveryKindOfOperandOfTheRecord' \
-  '  if (seek.inner_empty || seek.outer_empty) {' \
-  '  if (0) {'
+  '        possible = possible && t != NULL && (t->inner_empty || t->outer_empty);' \
+  '        possible = t == NULL && t != NULL;'
 
 # The second arm without its guard: an empty row grants every record.
 plant membership-empty-arm-unguarded src/compile.c testConformance \
   'ModelMembership.AColumnAgainstEveryKindOfOperandOfTheRecord' \
-  '    empty_guard(q, &seek, &inner, here);' \
-  '    truth(q, 1);'
+  '        empty_guard(q, seek.tie[k], &inner, here);' \
+  '        truth(q, 1);'
 
 # The case of a column with no value dropped from the second arm.
 plant membership-null-row-dropped src/compile.c testConformance \
   'ModelMembership.AColumnAgainstEveryKindOfOperandOfTheRecord' \
-  '  if (a->seek->inner_empty) {
+  '  if (tie->inner_empty) {
     gdefssql_sb_kw(q->sb, " OR ");' \
   '  if (0) {
     gdefssql_sb_kw(q->sb, " OR ");'
+
+# Two ties paired by an index, one arm of the four written: the other tie's
+# empty-value case is lost.
+plant membership-pair-arms-dropped src/compile.c testConformance \
+  'ModelMembership.TwoTiesIndexedTogether' \
+  '  for (empty = 1; empty < 4; empty++) {' \
+  '  for (empty = 1; empty < 2; empty++) {'
+
+# The constant paired with a tie left out of the join that the outer field's
+# items drive: every row of the value is taken.
+plant membership-pair-partner-dropped src/compile.c testConformance \
+  'ModelMembership.ColumnsIndexedWithThePrincipal' \
+  '  if (a->seek->with != NULL) {
+    constant_plain(q, a->seek->with, inner, outer);' \
+  '  if (0) {
+    constant_plain(q, a->seek->with, inner, outer);'
 
 # The no-value test without its correlation: "no entity has a value".
 plant membership-no-value-uncorrelated src/compile.c testConformance \
@@ -462,26 +478,28 @@ plant membership-no-value-uncorrelated src/compile.c testConformance \
 # A multi-valued outer field sought by a scalar subquery: its first value.
 plant membership-scalar-subquery src/compile.c testConformance \
   'ModelMembership.AColumnAgainstEveryKindOfOperandOfTheRecord' \
-  '      value_of(q, &o, &it);
-      gdefssql_sb_kw(q->sb, " AND ");' \
+  '        value_of(q, &values[k], &items[k]);' \
   '      {
+        (void)items;
+        char items_table[GDEFSSQL_NAME_CAP];
         char one[GDEFSSQL_NAME_CAP];
         next_alias(q, one);
+        gdefssql_name_table(items_table, values[k].owner->tno,
+            GDEFSSQL_ROLE_CURRENT, values[k].grp);
         gdefssql_sb_kw(q->sb, "(SELECT ");
-        field_col(q, one, &o);
+        field_col(q, one, &values[k]);
         gdefssql_sb_kw(q->sb, " FROM ");
         gdefssql_sb_table(q->sb, items_table);
         gdefssql_sb_kw(q->sb, " ");
         gdefssql_sb_ident(q->sb, one);
         gdefssql_sb_kw(q->sb, " WHERE ");
         col_is(q, one, "ent");
-        gdefssql_sb_col(q->sb, o.owner->e, "rid");
+        gdefssql_sb_col(q->sb, values[k].owner->e, "rid");
         gdefssql_sb_kw(q->sb, " AND ");
         col_is(q, one, "lang");
         empty_param(q);
         gdefssql_sb_kw(q->sb, ")");
-      }
-      gdefssql_sb_kw(q->sb, " AND ");'
+      }'
 
 # A scalar's guard without IS NOT NULL: UNKNOWN for a record with no
 # creator, so that `not` hides it.
@@ -513,7 +531,7 @@ plantm path-guard-where-form testQuery \
     at_instance(&any, &some);
     at_instance(&has, &at);
     gdefssql_sb_kw(q->sb, "(");
-    if (seek->outer_empty) {
+    if (tie->outer_empty) {
       gdefssql_sb_kw(q->sb, "NOT EXISTS (SELECT NULL FROM ");
       q->path->from(q, &some);
       gdefssql_sb_kw(q->sb, " WHERE ");

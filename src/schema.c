@@ -55,7 +55,8 @@ typedef struct IndexDef {
   char index[GDEFSSQL_NAME_CAP];
   char table[GDEFSSQL_NAME_CAP];
   char col[GDEFSSQL_NAME_CAP];
-  const char * cols[3];
+  char col2[GDEFSSQL_NAME_CAP];
+  const char * cols[4];
   size_t ncols;
   int unique;
 } IndexDef;
@@ -81,6 +82,19 @@ static int index_of(uint32_t tno, uint32_t grp, uint32_t col, int role,
     out->cols[2] = "ent";
     out->ncols = 3;
     return 1;
+  case GDEFSSQL_ROLE_PAIR_INDEX:
+    /* Two ties of one row at once: both values, then the language and the
+     * entity, as a one-field index has them. */
+    gdefssql_name_index(out->index, tno, role, grp, col);
+    gdefssql_name_table(out->table, tno, GDEFSSQL_ROLE_CURRENT, 0);
+    gdefssql_name_column(out->col, col >> 16, 0);
+    gdefssql_name_column(out->col2, col & 0xffffu, 0);
+    out->cols[0] = out->col;
+    out->cols[1] = out->col2;
+    out->cols[2] = "lang";
+    out->cols[3] = "ent";
+    out->ncols = 4;
+    return grp == 0;
   case GDEFSSQL_ROLE_SUBJECT_INDEX:
     /* "Everything about this person": every version naming the subject. */
     gdefssql_name_index(out->index, tno, role, grp, col);
@@ -861,6 +875,37 @@ static GDEFSTOR_Result add_index(GDEFSSQL_Cx * c, uint32_t tno,
   return record(c, tno, w->grp, w->col, role, index, GDEFSSQL_KIND_PENDING);
 }
 
+/* The step of index @p at over two fields: recorded pending, as any index is.
+ * One the declaration stops naming is kept, like every other object. */
+static GDEFSTOR_Result pair_step(GDEFSSQL_Cx * c, const GDEFSSQL_Cat * cat,
+    uint32_t tno, const GDEFSTOR_Type * decl, size_t at) {
+  size_t field[2] = {0, 0};
+  uint32_t col[2];
+  uint32_t key;
+  char index[GDEFSSQL_NAME_CAP];
+  int k;
+  if (gdefstor_type_index(decl, at, &field[0], &field[1]) != GDEFSTOR_OK) {
+    return GDEFSTOR_ERR_INTERNAL;
+  }
+  for (k = 0; k < 2; k++) {
+    GDEFSTOR_FieldInfo f;
+    memset(&f, 0, sizeof f);
+    f.size = sizeof f;
+    if (gdefstor_type_field(decl, field[k], &f) != GDEFSTOR_OK ||
+        f.in_group != 0 || f.column > 0xffffu) {
+      return GDEFSTOR_ERR_INTERNAL;
+    }
+    col[k] = f.column;
+  }
+  key = GDEFSSQL_PAIR_COL(col[0], col[1]);
+  if (have(cat, 0, key, GDEFSSQL_ROLE_PAIR_INDEX) != NULL) {
+    return GDEFSTOR_OK;
+  }
+  gdefssql_name_index(index, tno, GDEFSSQL_ROLE_PAIR_INDEX, 0, key);
+  return record(c, tno, 0, key, GDEFSSQL_ROLE_PAIR_INDEX, index,
+      GDEFSSQL_KIND_PENDING);
+}
+
 GDEFSTOR_Result gdefssql_type_steps(GDEFSSQL_Cx * c, uint32_t tno,
     const GDEFSTOR_Type * decl) {
   GDEFSSQL_Cat cat;
@@ -943,6 +988,9 @@ GDEFSTOR_Result gdefssql_type_steps(GDEFSSQL_Cx * c, uint32_t tno,
         have(&cat, w->grp, w->col, GDEFSSQL_ROLE_SUBJECT_INDEX) == NULL) {
       rc = add_index(c, tno, w, GDEFSSQL_ROLE_SUBJECT_INDEX);
     }
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < gdefstor_type_index_count(decl); i++) {
+    rc = pair_step(c, &cat, tno, decl, i);
   }
   gdefssql_cat_free(&cat);
   plan_free(&p);
@@ -1093,7 +1141,8 @@ static GDEFSTOR_Result pending_rows(GDEFSSQL_Cx * c, Pend ** out,
                                  ((k[3] < GDEFSSQL_ROLE_INDEX ||
                                       k[3] > GDEFSSQL_ROLE_TENANT_INDEX) &&
                                      k[3] != GDEFSSQL_ROLE_BLIND_INDEX &&
-                                     k[3] != GDEFSSQL_ROLE_BLIND_SUBJECT))) {
+                                     k[3] != GDEFSSQL_ROLE_BLIND_SUBJECT &&
+                                     k[3] != GDEFSSQL_ROLE_PAIR_INDEX))) {
       rc = GDEFSTOR_ERR_CORRUPT;
     }
     if (rc == GDEFSTOR_OK && n == cap) {

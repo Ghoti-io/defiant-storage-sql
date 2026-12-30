@@ -1521,28 +1521,37 @@ static void blind_in(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
 static void node(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * here,
     const Scope * outer, size_t depth);
 
+/* An equality at the top of an EXISTS's predicate that may be sought. */
+typedef struct Leaf {
+  const GDEFSTOR_QueryNode * n;
+  uint32_t col; /* the flat column's number */
+  /* A tie only: whether its column and the outer field are flagged
+   * EMPTY_IF_NONE, and what the outer operand is. */
+  int inner_empty;
+  int outer_empty;
+  int outer_field; /* its items, or its path's instances, drive */
+  int path;
+} Leaf;
+
+enum { SEEK_LEAVES = 8 };
+
 /* What the predicate of an EXISTS offers to seek by, over the conjuncts at
  * its top. */
 typedef struct Seek {
-  /* The first equality of a flat column with an operand of the outer
-   * entity. */
-  const GDEFSTOR_QueryNode * tie;
-  /* The first two equalities of a flat column with non-empty constants. */
-  const GDEFSTOR_QueryNode * con[2];
+  /* Equalities of a flat column with an operand of the outer entity, and
+   * with non-empty constants, each in the order written. */
+  Leaf ties[SEEK_LEAVES];
+  size_t nties;
+  Leaf cons[SEEK_LEAVES];
+  size_t ncons;
   int flat;  /* some comparison reads the flat row */
-  int nulls; /* a conjunct other than the tie is false on a NULL row */
-  /* The tie's operands: whether its column and the outer field are flagged
-   * EMPTY_IF_NONE. */
-  int inner_empty;
-  int outer_empty;
-  int outer_field;
+  int nulls; /* a conjunct other than the ties is false on a NULL row */
+  /* What seek_choose() takes of them. The ties the arms are written from: the
+   * second only where an index is over both. */
+  const Leaf * tie[2];
+  const Leaf * with; /* a constant an index pairs with the tie, or with con */
+  const Leaf * con;  /* the constant driven from where no tie is */
 } Seek;
-
-enum {
-  ARM_TIE = 1, /* driven from the outer value */
-  ARM_EMPTY,   /* the empty-value cases the tie has */
-  ARM_ONE      /* no tie */
-};
 
 static int comparison(int op) {
   return op == GDEFSTOR_QUERY_EQ || op == GDEFSTOR_QUERY_NE ||
@@ -1601,22 +1610,27 @@ static void survey(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * inner,
             (other->kind == GDEFSTOR_QUERY_META &&
                 (other->meta == GDEFSTOR_META_CREATOR ||
                     other->meta == GDEFSTOR_META_REVISION_WHO)))) {
-      if (out->tie == NULL) {
-        out->tie = n;
-        out->inner_empty = f->empty;
-        out->outer_empty =
+      if (out->nties < SEEK_LEAVES) {
+        Leaf * t = &out->ties[out->nties++];
+        t->n = n;
+        t->col = f->col;
+        t->inner_empty = f->empty;
+        t->outer_empty =
             (o->kind == SRC_FIELD || o->kind == SRC_PATH) && o->empty;
-        out->outer_field = o->kind == SRC_FIELD || o->kind == SRC_PATH;
-        return;
+        t->outer_field = o->kind == SRC_FIELD || o->kind == SRC_PATH;
+        t->path = o->kind == SRC_PATH;
+        if (out->nties == 1) {
+          return;
+        }
       }
     } else if (o->kind == SRC_VALUES && o->nvalues > 0) {
       for (i = 0; i < o->nvalues && !is_empty_text(&o->values[i]); i++) {
       }
       if (i == o->nvalues) {
-        if (out->con[0] == NULL) {
-          out->con[0] = n;
-        } else if (out->con[1] == NULL) {
-          out->con[1] = n;
+        if (out->ncons < SEEK_LEAVES) {
+          Leaf * c = &out->cons[out->ncons++];
+          c->n = n;
+          c->col = f->col;
         }
         out->nulls = 1;
         return;
@@ -1626,6 +1640,69 @@ static void survey(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * inner,
   /* An unflagged column that is NULL makes its comparison false. */
   if (!f->empty || (is_flat(o, inner) && !o->empty)) {
     out->nulls = 1;
+  }
+}
+
+/* Whether @p type declares an index over the columns @p a and @p b of its root
+ * group, in either order. */
+static int indexed_together(const GDEFSTOR_Type * type, uint32_t a,
+    uint32_t b) {
+  size_t i;
+  for (i = 0; i < gdefstor_type_index_count(type); i++) {
+    size_t at[2] = {0, 0};
+    GDEFSTOR_FieldInfo x;
+    GDEFSTOR_FieldInfo y;
+    if (gdefstor_type_index(type, i, &at[0], &at[1]) == GDEFSTOR_OK &&
+        field_info(type, at[0], &x) && field_info(type, at[1], &y) &&
+        ((x.column == a && y.column == b) ||
+            (x.column == b && y.column == a))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/*
+ * What to seek by. Where the type declares an index over two columns that
+ * conjuncts equate, both are left for the engine to seek: a tie with a
+ * constant first (no more arms), then two ties, then two constants with no
+ * tie. Otherwise the first tie written, or the constant.
+ */
+static void seek_choose(const GDEFSTOR_Type * type, Seek * s) {
+  size_t i;
+  size_t k;
+  s->tie[0] = s->nties > 0 ? &s->ties[0] : NULL;
+  s->con = s->ncons > 1 ? &s->cons[1] : (s->ncons > 0 ? &s->cons[0] : NULL);
+  for (i = 0; i < s->nties; i++) {
+    for (k = 0; k < s->ncons; k++) {
+      if (indexed_together(type, s->ties[i].col, s->cons[k].col)) {
+        s->tie[0] = &s->ties[i];
+        s->with = &s->cons[k];
+        return;
+      }
+    }
+  }
+  for (i = 0; i < s->nties; i++) {
+    for (k = i + 1; k < s->nties; k++) {
+      const Leaf * a = &s->ties[i];
+      const Leaf * b = &s->ties[k];
+      if (!a->path && !b->path && indexed_together(type, a->col, b->col)) {
+        /* A field's items lead the join. */
+        int swap = b->outer_field && !a->outer_field;
+        s->tie[0] = swap ? b : a;
+        s->tie[1] = swap ? a : b;
+        return;
+      }
+    }
+  }
+  for (i = 0; s->nties == 0 && i < s->ncons; i++) {
+    for (k = i + 1; k < s->ncons; k++) {
+      if (indexed_together(type, s->cons[i].col, s->cons[k].col)) {
+        s->con = &s->cons[i];
+        s->with = &s->cons[k];
+        return;
+      }
+    }
   }
 }
 
@@ -1669,9 +1746,11 @@ static void driven_entity(Qc * q, const Scope * inner) {
 /* One arm of an EXISTS as it is being written. */
 typedef struct Arm {
   const Seek * seek;
-  int mode;
-  const GDEFSTOR_QueryNode * driver; /* the constant left plain, or NULL */
-  int driven; /* some leaf is the driver: every other one is fenced */
+  unsigned empty; /* bit k: tie k is in its empty-value case */
+  const Leaf * driver; /* the constant left plain where no tie is, or NULL */
+  int driven; /* something is sought: every other leaf is fenced */
+  int paired; /* two leaves are left plain, an index being over both */
+  int joined; /* outer items drive: the sought leaves are in the join */
 } Arm;
 
 /* The flat column of the comparison @p n and its other side. */
@@ -1691,11 +1770,11 @@ static void split(Qc * q, const GDEFSTOR_QueryNode * n, const Scope * inner,
 
 /* The tie in the arm that drives from the outer value: `r.v = x` for a
  * scalar; a field's is in the join of r already. */
-static void tie_plain(Qc * q, const Arm * a, const Scope * inner,
+static void tie_plain(Qc * q, const Leaf * tie, const Scope * inner,
     const Scope * outer) {
   Src f;
   Src o;
-  split(q, a->seek->tie, inner, outer, &f, &o);
+  split(q, tie->n, inner, outer, &f, &o);
   if (failed(q) || o.kind == SRC_FIELD || o.kind == SRC_PATH) {
     truth(q, 1);
     return;
@@ -1706,11 +1785,11 @@ static void tie_plain(Qc * q, const Arm * a, const Scope * inner,
 }
 
 /* The tie in the other arm: the column is the empty text, or reads as it. */
-static void tie_empty(Qc * q, const Arm * a, const Scope * inner,
+static void tie_empty(Qc * q, const Leaf * tie, const Scope * inner,
     const Scope * outer) {
   Src f;
   Src o;
-  split(q, a->seek->tie, inner, outer, &f, &o);
+  split(q, tie->n, inner, outer, &f, &o);
   if (failed(q)) {
     return;
   }
@@ -1718,7 +1797,7 @@ static void tie_empty(Qc * q, const Arm * a, const Scope * inner,
   field_col(q, q->row, &f);
   gdefssql_sb_kw(q->sb, " = ");
   empty_param(q);
-  if (a->seek->inner_empty) {
+  if (tie->inner_empty) {
     gdefssql_sb_kw(q->sb, " OR ");
     field_col(q, q->row, &f);
     gdefssql_sb_kw(q->sb, " IS NULL");
@@ -1726,21 +1805,21 @@ static void tie_empty(Qc * q, const Arm * a, const Scope * inner,
   gdefssql_sb_kw(q->sb, ")");
 }
 
-/* A constant driver: `r.v = ?` or `r.v IN (?, ...)`, which may be UNKNOWN
- * and here, a conjunct, is then as good as false. */
-static void constant_plain(Qc * q, const Arm * a, const Scope * inner,
+/* A constant sought: `r.v = ?` or `r.v IN (?, ...)`, which may be UNKNOWN and
+ * here, a conjunct, is then as good as false. */
+static void constant_plain(Qc * q, const Leaf * c, const Scope * inner,
     const Scope * outer) {
   Src f;
   Src o;
-  split(q, a->driver, inner, outer, &f, &o);
+  split(q, c->n, inner, outer, &f, &o);
   if (!failed(q)) {
     against_values(q, GDEFSTOR_QUERY_EQ, &f, &o, q->row);
   }
 }
 
-/* The conjuncts of one arm, in a balanced tree: the driver plain, and every
- * other leaf (where there is a driver) behind a CASE no planner looks into,
- * so that the driver is what is sought. */
+/* The conjuncts of one arm, in a balanced tree: what is sought plain, and
+ * every other leaf (where anything is sought) behind a CASE no planner looks
+ * into. */
 static void conjunct(Qc * q, const Arm * a, const GDEFSTOR_QueryNode * n,
     const Scope * inner, const Scope * outer, size_t depth);
 
@@ -1761,6 +1840,8 @@ static void conjuncts(Qc * q, const Arm * a, const GDEFSTOR_QueryNode * n,
 
 static void conjunct(Qc * q, const Arm * a, const GDEFSTOR_QueryNode * n,
     const Scope * inner, const Scope * outer, size_t depth) {
+  unsigned k;
+  int empty_tie = -1;
   if (failed(q)) {
     return;
   }
@@ -1770,19 +1851,47 @@ static void conjunct(Qc * q, const Arm * a, const GDEFSTOR_QueryNode * n,
     conjuncts(q, a, n, 0, n->child_count, inner, outer, depth);
     return;
   }
-  if (n != NULL && a->mode == ARM_TIE && n == a->seek->tie) {
-    tie_plain(q, a, inner, outer);
+  for (k = 0; k < 2; k++) {
+    const Leaf * t = a->seek->tie[k];
+    if (t == NULL || n != t->n) {
+      continue;
+    }
+    if ((a->empty & (1u << k)) != 0) {
+      if (!a->paired) {
+        empty_tie = (int)k; /* fenced: the constant is what is sought */
+      } else if (a->joined) {
+        truth(q, 1);
+        return;
+      } else {
+        tie_empty(q, t, inner, outer);
+        return;
+      }
+    } else {
+      if (a->joined && a->paired) {
+        truth(q, 1);
+      } else {
+        tie_plain(q, t, inner, outer);
+      }
+      return;
+    }
+  }
+  if (a->seek->with != NULL && n == a->seek->with->n) {
+    if (a->joined) {
+      truth(q, 1);
+    } else {
+      constant_plain(q, a->seek->with, inner, outer);
+    }
     return;
   }
-  if (n != NULL && n == a->driver) {
-    constant_plain(q, a, inner, outer);
+  if (a->driver != NULL && n == a->driver->n) {
+    constant_plain(q, a->driver, inner, outer);
     return;
   }
   if (a->driven) {
     gdefssql_sb_kw(q->sb, "CASE WHEN ");
   }
-  if (n != NULL && a->mode == ARM_EMPTY && n == a->seek->tie) {
-    tie_empty(q, a, inner, outer);
+  if (empty_tie >= 0) {
+    tie_empty(q, a->seek->tie[empty_tie], inner, outer);
   } else {
     node(q, n, inner, outer, depth);
   }
@@ -1792,27 +1901,77 @@ static void conjunct(Qc * q, const Arm * a, const GDEFSTOR_QueryNode * n,
   }
 }
 
-/* One EXISTS over the inner type, its flat fields read from one row. */
-static void seek_arm(Qc * q, const Seek * seek, int mode,
+/* What the join of r seeks by, where outer items drive it: each tie, and the
+ * constant paired with it, then the row's language. */
+static void join_condition(Qc * q, const Arm * a, const Scope * inner,
+    const Scope * outer, const Item * items, const Src * values) {
+  unsigned k;
+  Src f;
+  Src o;
+  for (k = 0; k < 2; k++) {
+    const Leaf * t = a->seek->tie[k];
+    if (t == NULL) {
+      continue;
+    }
+    if ((a->empty & (1u << k)) != 0) {
+      tie_empty(q, t, inner, outer);
+    } else {
+      split(q, t->n, inner, outer, &f, &o);
+      if (failed(q)) {
+        return;
+      }
+      field_col(q, q->row, &f);
+      gdefssql_sb_kw(q->sb, " = ");
+      if (t->path) {
+        scalar(q, &values[k]);
+      } else if (t->outer_field) {
+        value_of(q, &values[k], &items[k]);
+      } else {
+        scalar(q, &o);
+      }
+    }
+    gdefssql_sb_kw(q->sb, " AND ");
+  }
+  if (a->seek->with != NULL) {
+    constant_plain(q, a->seek->with, inner, outer);
+    gdefssql_sb_kw(q->sb, " AND ");
+  }
+  col_is(q, q->row, "lang");
+  empty_param(q);
+}
+
+/* One EXISTS over the inner type, its flat fields read from one row: the arm
+ * in which the ties of @p empty are in their empty-value case. */
+static void seek_arm(Qc * q, const Seek * seek, unsigned empty,
     const GDEFSTOR_QueryNode * child, const Scope * base,
     const Scope * outer, size_t depth) {
   Scope inner = *base;
   char row[GDEFSSQL_NAME_CAP];
   char t[GDEFSSQL_NAME_CAP];
   Src f;
-  Src o;
-  Item it;
+  Src values[2];
+  Item it[2];
   Arm a;
-  int items = mode == ARM_TIE && seek->outer_field;
+  unsigned k;
+  int plain = 0;
   memset(&a, 0, sizeof a);
+  memset(values, 0, sizeof values);
   a.seek = seek;
-  a.mode = mode;
-  if (mode != ARM_TIE) {
-    /* The second constant equality where there are two (a relation's
-     * principal, after its name), else the first. */
-    a.driver = seek->con[1] != NULL ? seek->con[1] : seek->con[0];
+  a.empty = empty;
+  a.paired = seek->tie[1] != NULL || seek->with != NULL;
+  for (k = 0; k < 2; k++) {
+    const Leaf * tie = seek->tie[k];
+    if (tie != NULL && (empty & (1u << k)) == 0) {
+      plain = 1;
+      a.joined |= tie->outer_field;
+    }
   }
-  a.driven = mode == ARM_TIE || a.driver != NULL;
+  if (!plain && seek->tie[1] == NULL && seek->with == NULL) {
+    a.driver = seek->con;
+  } else if (seek->tie[0] == NULL) {
+    a.driver = seek->con; /* two constants, no tie */
+  }
+  a.driven = plain || a.paired || a.driver != NULL;
   next_alias(q, inner.e);
   next_alias(q, inner.n);
   next_alias(q, row);
@@ -1820,50 +1979,62 @@ static void seek_arm(Qc * q, const Seek * seek, int mode,
   q->row_of = &inner;
   gdefssql_name_table(t, inner.tno, GDEFSSQL_ROLE_CURRENT, 0);
   gdefssql_sb_kw(q->sb, "EXISTS (SELECT NULL FROM ");
-  if (items) {
-    /* The outer field's items drive the inner row by its column. */
-    split(q, seek->tie, &inner, outer, &f, &o);
-    if (!failed(q) && o.kind == SRC_PATH) {
-      /* The instances drive the inner row by its column. */
-      Src at;
-      at_instance(&o, &at);
-      at.empty = 0;
-      at.nullable = 1;
-      q->path->from(q, &at);
+  if (a.joined && seek->tie[0]->path) {
+    /* The instances drive the inner row by its column. */
+    split(q, seek->tie[0]->n, &inner, outer, &f, &values[1]);
+    if (!failed(q)) {
+      at_instance(&values[1], &values[0]);
+      values[0].empty = 0;
+      values[0].nullable = 1;
+      q->path->from(q, &values[0]);
       driven_open(q, t, row);
-      field_col(q, row, &f);
-      gdefssql_sb_kw(q->sb, " = ");
-      scalar(q, &at);
-      gdefssql_sb_kw(q->sb, " AND ");
-      col_is(q, row, "lang");
-      empty_param(q);
+      join_condition(q, &a, &inner, outer, it, values);
       driven_close(q, row);
       driven_entity(q, &inner);
       gdefssql_sb_kw(q->sb, " WHERE ");
-    } else if (!failed(q)) {
+    }
+  } else if (a.joined) {
+    /* The outer fields' items drive the inner row by its columns. */
+    int first = 1;
+    for (k = 0; k < 2 && !failed(q); k++) {
+      const Leaf * tie = seek->tie[k];
       char items_table[GDEFSSQL_NAME_CAP];
-      next_alias(q, it.a);
-      gdefssql_name_table(items_table, o.owner->tno, GDEFSSQL_ROLE_CURRENT,
-          o.grp);
+      if (tie == NULL || !tie->outer_field || (empty & (1u << k)) != 0) {
+        continue;
+      }
+      split(q, tie->n, &inner, outer, &f, &values[k]);
+      if (failed(q)) {
+        break;
+      }
+      next_alias(q, it[k].a);
+      gdefssql_name_table(items_table, values[k].owner->tno,
+          GDEFSSQL_ROLE_CURRENT, values[k].grp);
+      if (!first) {
+        gdefssql_sb_kw(q->sb, " CROSS JOIN ");
+      }
+      first = 0;
       gdefssql_sb_table(q->sb, items_table);
       gdefssql_sb_kw(q->sb, " ");
-      gdefssql_sb_ident(q->sb, it.a);
-      item_joins(q, &o, &it);
+      gdefssql_sb_ident(q->sb, it[k].a);
+      item_joins(q, &values[k], &it[k]);
+    }
+    if (!failed(q)) {
       driven_open(q, t, row);
-      field_col(q, row, &f);
-      gdefssql_sb_kw(q->sb, " = ");
-      value_of(q, &o, &it);
-      gdefssql_sb_kw(q->sb, " AND ");
-      col_is(q, row, "lang");
-      empty_param(q);
+      join_condition(q, &a, &inner, outer, it, values);
       driven_close(q, row);
       driven_entity(q, &inner);
       gdefssql_sb_kw(q->sb, " WHERE ");
-      col_is(q, it.a, "ent");
-      gdefssql_sb_col(q->sb, o.owner->e, "rid");
-      gdefssql_sb_kw(q->sb, " AND ");
-      in_rows(q, &o, &it);
-      gdefssql_sb_kw(q->sb, " AND ");
+      for (k = 0; k < 2; k++) {
+        const Leaf * tie = seek->tie[k];
+        if (tie == NULL || !tie->outer_field || (empty & (1u << k)) != 0) {
+          continue;
+        }
+        col_is(q, it[k].a, "ent");
+        gdefssql_sb_col(q->sb, values[k].owner->e, "rid");
+        gdefssql_sb_kw(q->sb, " AND ");
+        in_rows(q, &values[k], &it[k]);
+        gdefssql_sb_kw(q->sb, " AND ");
+      }
     }
   } else if (a.driven) {
     gdefssql_sb_table(q->sb, t);
@@ -1878,7 +2049,7 @@ static void seek_arm(Qc * q, const Seek * seek, int mode,
     /* An entity with no row has every column NULL: joined inner only where
      * some conjunct is false on that. */
     int nulls = seek->nulls ||
-                (mode == ARM_EMPTY && !seek->inner_empty);
+                ((empty & 1u) != 0 && !seek->tie[0]->inner_empty);
     scope_tables(q, &inner);
     gdefssql_sb_kw(q->sb, nulls ? " JOIN " : " LEFT JOIN ");
     gdefssql_sb_table(q->sb, t);
@@ -1901,12 +2072,12 @@ static void seek_arm(Qc * q, const Seek * seek, int mode,
 /* What lets the second arm match: the outer side has the empty text, or it is
  * a flagged field with no value. Two-valued, so that a `not` over the whole
  * is its complement: a scalar with no value is not the empty text. */
-static void empty_guard(Qc * q, const Seek * seek, const Scope * base,
+static void empty_guard(Qc * q, const Leaf * tie, const Scope * base,
     const Scope * outer) {
   Scope probe = *base;
   Src f;
   Src o;
-  split(q, seek->tie, &probe, outer, &f, &o);
+  split(q, tie->n, &probe, outer, &f, &o);
   if (failed(q)) {
     return;
   }
@@ -1926,7 +2097,7 @@ static void empty_guard(Qc * q, const Seek * seek, const Scope * base,
   }
   if (o.kind == SRC_FIELD) {
     gdefssql_sb_kw(q->sb, "(");
-    if (seek->outer_empty) {
+    if (tie->outer_empty) {
       field_none(q, &o);
       gdefssql_sb_kw(q->sb, " OR ");
     }
@@ -1956,6 +2127,12 @@ static void empty_guard(Qc * q, const Seek * seek, const Scope * base,
  * `((V empty and O) or '' in V) and EXISTS(r.v = '' (or NULL under I) ...)`,
  * needed only where I or O. The two arms are the EXISTS distributed over that
  * `or`, the other conjuncts being the same in both.
+ *
+ * Where the inner type has an index over two columns that conjuncts equate,
+ * both are left plain. With a non-empty constant for one (S then meets it
+ * only where r.v is that value, NULL included) nothing else changes. With two
+ * ties each is such an `or`, the arms are its four choices, each guard as
+ * above, and both columns are sought in every arm.
  */
 static void write_exists(Qc * q, const GDEFSTOR_QueryNode * n,
     const Scope * base, const Scope * here, size_t depth);
@@ -1996,6 +2173,7 @@ static void write_exists(Qc * q, const GDEFSTOR_QueryNode * n,
   Scope inner = *base;
   Scope probe;
   Seek seek;
+  unsigned empty;
   memset(&seek, 0, sizeof seek);
   probe = inner;
   survey(q, n->children[0], &probe, here, 1, depth + 1, &seek);
@@ -2012,17 +2190,34 @@ static void write_exists(Qc * q, const GDEFSTOR_QueryNode * n,
     exists_close(q);
     return;
   }
-  if (seek.tie == NULL) {
-    seek_arm(q, &seek, ARM_ONE, n->children[0], &inner, here, depth);
+  seek_choose(inner.type, &seek);
+  if (seek.tie[0] == NULL) {
+    seek_arm(q, &seek, 0, n->children[0], &inner, here, depth);
     return;
   }
+  /* One arm for each choice, per tie, of the value or the empty-value case. */
   gdefssql_sb_kw(q->sb, "(");
-  seek_arm(q, &seek, ARM_TIE, n->children[0], &inner, here, depth);
-  if (seek.inner_empty || seek.outer_empty) {
+  seek_arm(q, &seek, 0, n->children[0], &inner, here, depth);
+  for (empty = 1; empty < 4; empty++) {
+    unsigned k;
+    int possible = 1;
+    for (k = 0; k < 2; k++) {
+      const Leaf * t = seek.tie[k];
+      if ((empty & (1u << k)) != 0) {
+        possible = possible && t != NULL && (t->inner_empty || t->outer_empty);
+      }
+    }
+    if (!possible) {
+      continue;
+    }
     gdefssql_sb_kw(q->sb, " OR (");
-    empty_guard(q, &seek, &inner, here);
-    gdefssql_sb_kw(q->sb, " AND ");
-    seek_arm(q, &seek, ARM_EMPTY, n->children[0], &inner, here, depth);
+    for (k = 0; k < 2; k++) {
+      if ((empty & (1u << k)) != 0) {
+        empty_guard(q, seek.tie[k], &inner, here);
+        gdefssql_sb_kw(q->sb, " AND ");
+      }
+    }
+    seek_arm(q, &seek, empty, n->children[0], &inner, here, depth);
     gdefssql_sb_kw(q->sb, ")");
   }
   gdefssql_sb_kw(q->sb, ")");

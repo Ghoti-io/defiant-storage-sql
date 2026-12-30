@@ -941,8 +941,10 @@ class Parser {
         } else {
           j.table = TableName();
           j.alias = Id();
-          Want("ON");
-          j.on = Cond();
+          /* With no ON, every row of each side with every row of the other. */
+          if (Kw("ON")) {
+            j.on = Cond();
+          }
         }
         s->from.push_back(j);
         continue;

@@ -98,6 +98,11 @@ void gdefssql_name_index(char out[GDEFSSQL_NAME_CAP], uint32_t tno, int role,
         (unsigned long)tno);
     return;
   }
+  if (role == GDEFSSQL_ROLE_PAIR_INDEX) {
+    snprintf(out, GDEFSSQL_NAME_CAP, "t%lu_p%lu_%lu", (unsigned long)tno,
+        (unsigned long)(col >> 16), (unsigned long)(col & 0xffffu));
+    return;
+  }
   snprintf(out, GDEFSSQL_NAME_CAP,
       role == GDEFSSQL_ROLE_SUBJECT_INDEX ? "t%lu_j%lu_%lu" : "t%lu_i%lu_%lu",
       (unsigned long)tno, (unsigned long)group, (unsigned long)col);
