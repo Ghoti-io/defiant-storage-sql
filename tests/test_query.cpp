@@ -1143,6 +1143,17 @@ TEST_F(Compile, ANestedPlanOverAnEngineLimitIsALimit) {
   EXPECT_EQ(GDEFSSQL_OK, CompileNested(d, plan, f.tnos, 3));
   d.max_joins = 16;
   EXPECT_EQ(GDEFSSQL_ERR_LIMIT, CompileNested(d, plan, f.tnos, 3));
+  /* Ten columns of the base's rows take ten result columns, after the eleven
+   * every statement has. */
+  d = sqlstub::StdDialect();
+  d.max_columns = 16;
+  EXPECT_EQ(GDEFSSQL_ERR_LIMIT, CompileNested(d, plan, f.tnos, 3));
+  d = sqlstub::StdDialect();
+  d.max_statement = 100;
+  EXPECT_EQ(GDEFSSQL_ERR_LIMIT, CompileNested(d, plan, f.tnos, 3));
+  d.max_statement = 0;
+  EXPECT_EQ(GDEFSSQL_OK, CompileNested(d, plan, f.tnos, 3));
+  d = sqlstub::StdDialect();
 
   /* Six lists of two hundred values are more than the oldest limit on
    * parameters. */
@@ -1236,7 +1247,7 @@ TEST_F(Compile, ANestedStatementIsOneTextWhateverThePage) {
       "GER) AS \"i2\", CAST(? AS INTEGER) AS \"n3\", CAST(? AS INTEGER) AS \"i3"
       "\", CAST(? AS INTEGER) AS \"n4\", CAST(? AS INTEGER) AS \"i4\", CAST(NUL"
       "L AS INTEGER) AS \"list_total\", \"a32\".\"total\" AS \"base_total\", CA"
-      "ST(NULL AS TEXT) AS \"v0\", CAST(NULL AS TEXT) AS \"g0\" FROM \"page\" "
+      "ST(NULL AS TEXT) AS \"v0\", CAST(NULL AS TEXT) AS \"v1\" FROM \"page\" "
       "\"a32\" LEFT JOIN \"t2_e\" \"a33\" ON \"a33\".\"rid\" = \"a32\".\"r1\" L"
       "EFT JOIN \"t2_n\" \"a34\" ON \"a34\".\"rid\" = \"a33\".\"rid\" UNION ALL"
       " SELECT \"a35\".\"pos\" AS \"pos\", CAST(? AS INTEGER) AS \"n1\", \"a35"
@@ -1252,7 +1263,7 @@ TEST_F(Compile, ANestedStatementIsOneTextWhateverThePage) {
       "ASE WHEN (SELECT \"a51\".\"v0\" FROM \"t1_c0\" \"a51\" WHERE \"a51\".\"e"
       "nt\" = \"a47\".\"rid\" AND \"a51\".\"lang\" = ? AND NOT \"a47\".\"srclan"
       "g\" IN (?)) IS NOT NULL THEN CAST(? AS TEXT) ELSE \"a47\".\"srclang\" EN"
-      "D END AS \"g0\" FROM (SELECT \"a36\".\"pos\", \"a36\".\"i1\", \"a36\".\""
+      "D END AS \"v1\" FROM (SELECT \"a36\".\"pos\", \"a36\".\"i1\", \"a36\".\""
       "total\", \"a36\".\"item\", \"a36\".\"ilang\", \"a36\".\"r1\" FROM (SELEC"
       "T \"a37\".\"pos\", ROW_NUMBER() OVER (PARTITION BY \"a37\".\"pos\" ORDER"
       " BY \"a37\".\"rid\") AS \"i1\", COUNT(*) OVER (PARTITION BY \"a37\".\"po"
@@ -1330,7 +1341,7 @@ TEST_F(Compile, ANestedStatementIsOneTextWhateverThePage) {
       "\".\"rid\" = \"a79\".\"rid\" WHERE \"a81\".\"lang\" = ? AND ((\"a81\".\""
       "v0\" = ?) AND CASE WHEN (\"a81\".\"v1\" = ? OR \"a81\".\"v1\" IS NULL) T"
       "HEN (NULL IS NULL) ELSE (NULL IS NOT NULL) END)))))), CAST(NULL AS TEXT)"
-      " AS \"v0\", CAST(NULL AS TEXT) AS \"g0\" WHERE NOT EXISTS (SELECT NULL F"
+      " AS \"v0\", CAST(NULL AS TEXT) AS \"v1\" WHERE NOT EXISTS (SELECT NULL F"
       "ROM \"page\") ORDER BY \"pos\", \"n1\", \"i1\", \"n2\", \"i2\", \"n3\", "
       "\"i3\", \"n4\", \"i4\" LIMIT ?"), ten);
 }

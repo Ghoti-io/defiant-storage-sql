@@ -193,21 +193,33 @@ void gdefssql_c_item_joins(Qc * q, const Src * f, Item * it);
 /* The value shown of item @p it, its joins made by item_joins(). */
 void gdefssql_c_value_of(Qc * q, const Src * f, const Item * it);
 
-/* What a column of a nested query's statement carries. */
+/* The columns of a nested statement before the values: pos, n1, i1, ... n4,
+ * i4, list_total, base_total. */
+#define GDEFSSQL_NESTED_FIXED (1 + 2 * GDEFSTOR_NESTED_MAX_DEPTH + 2)
+
+/* Where a column of a nested query is in the statement's rows. A row holds
+ * only the columns of its own list node, so columns of different list nodes
+ * whose SQL types are one share a result column: what a row of another node
+ * reads there is not this column. The positions count from the first value
+ * column. */
 typedef struct GDEFSSQL_NestedSlot {
   int type;     /* a GDEFSTOR_FieldType */
   int scale;    /* DECIMAL */
-  int personal; /* sealed: a subject column follows */
-  int language; /* a language column follows the value */
+  int personal; /* sealed: the subject is read at subject_at */
+  int language; /* the language is read at language_at */
+  size_t home;  /* the listed node whose rows have it */
+  unsigned value_at;
+  unsigned language_at;
+  unsigned subject_at;
 } GDEFSSQL_NestedSlot;
 
 /* The one statement of a checked nested plan into @p sb. @p tnos is the table
  * number of each of GDEFSTOR_ModelNestedPlan::types. @p out_slots, when not
  * NULL, receives one slot per column, from sb->alloc.
  *
- * Its rows: pos, n1, i1, ... n4, i4, list_total, base_total, then per column
- * the value, the language if the slot has one and the subject if personal. A
- * row with pos 0 carries only the total of a page past the end. */
+ * Its rows: pos, n1, i1, ... n4, i4, list_total, base_total, then the value
+ * columns, each query column's where its slot says. A row with pos 0 carries
+ * only the total of a page past the end. */
 GDEFSTOR_Result gdefssql_compile_nested(const GDEFSSQL_Dialect * d,
     const char * qual, const GDEFSTOR_ModelNestedPlan * plan,
     const uint32_t * tnos, size_t ntnos, const GDEFSSQL_CopyUse * copies,

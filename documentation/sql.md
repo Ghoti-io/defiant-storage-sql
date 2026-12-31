@@ -488,9 +488,23 @@ adds no table to a join, and a field hidden by a condition reads as no value
 wherever it is read. `where`, `link_where`, tests and conditions are compiled
 as an entity query's predicates are. The last branch carries the total of a
 page past the end. A row budget is a `LIMIT` of one more than it: a row past
-it is `GDEFSTOR_ERR_BUDGET`. More parameters, or more joined tables, than the
-dialect allows is `GDEFSSQL_ERR_LIMIT` before anything is prepared.
+it is `GDEFSTOR_ERR_BUDGET`.
+
+The value columns are shared. A row holds only the columns of its own list, so
+columns read in different lists whose SQL types are one take one result column
+(values, languages and subjects alike), and the backend, which knows each
+row's list, reads from it only that list's columns. A column is never shared
+between two SQL types, and none is converted.
+
+More parameters, joined tables or result columns (`max_columns`) than the
+dialect allows, or a text longer than its `max_statement`, is
+`GDEFSSQL_ERR_LIMIT` before anything is prepared.
 `gdefssql_nested_compile()` gives the text.
+
+`nested_check` compiles the statement as a run does, without saved copies, and
+prepares it inside the write, in a savepoint of its own (`dss_c`), so a limit
+the engine finds at prepare is the answer a run would give and leaves the
+write usable. It runs no data statement.
 
 ### Saved language copies
 

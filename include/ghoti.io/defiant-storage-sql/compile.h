@@ -151,11 +151,14 @@ GDEFSSQL_API GDEFSSQL_Result gdefssql_query_compile(
  *
  * The statement returns exactly the rows gdefstor_model_nested_scan() would,
  * in order: columns `pos`, four (list node, item number) pairs (unused ones
- * 0), the row's list total, the total of matches (on base rows), then for each
- * column of the query its value, its language where it has one and, for a
- * personal value, its subject. A row whose `pos` is 0 is not a result row: it
- * carries the total of a page past the end. Its text does not depend on the
- * page size, the offset or the data.
+ * 0), the row's list total, the total of matches (on base rows), then the
+ * value columns: each column of the query has its value and, where it has
+ * them, its language and a personal value's subject. Columns read in the rows
+ * of different list nodes share a value column where their SQL types are one,
+ * so which result column holds which query column depends on the row's list
+ * node, and only the backend that runs the statement is told. A row whose `pos`
+ * is 0 is not a result row: it carries the total of a page past the end. The
+ * text does not depend on the page size, the offset or the data.
  *
  * @param plan A plan the port checked. Its constants are borrowed.
  * @param type_numbers The number `N` of the tables of each of
@@ -163,8 +166,9 @@ GDEFSSQL_API GDEFSSQL_Result gdefssql_query_compile(
  * @param type_number_count Their number.
  * @param copies NULL, or one choice for each of them.
  * @return ::GDEFSSQL_OK, ::GDEFSSQL_ERR_INVALID, ::GDEFSSQL_ERR_UNSUPPORTED,
- *   ::GDEFSSQL_ERR_LIMIT (too many parameters or joined tables for the
- *   dialect), or ::GDEFSSQL_ERR_OOM.
+ *   ::GDEFSSQL_ERR_LIMIT (too many parameters, joined tables or result
+ *   columns, or a longer text than the dialect allows), or
+ *   ::GDEFSSQL_ERR_OOM.
  */
 GDEFSSQL_API GDEFSSQL_Result gdefssql_nested_compile(
     const GDEFSSQL_Dialect * dialect, const char * qualifier,

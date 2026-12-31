@@ -2592,8 +2592,7 @@ enum {
   NESTED_POS = 0,
   NESTED_PAIRS = 1, /* n1, i1, ... */
   NESTED_LIST_TOTAL = NESTED_PAIRS + 2 * GDEFSTOR_NESTED_MAX_DEPTH,
-  NESTED_BASE_TOTAL,
-  NESTED_VALUES
+  NESTED_BASE_TOTAL
 };
 
 /* Column @p at as a value of @p slot, its bytes borrowed until the next step;
@@ -2619,17 +2618,15 @@ static GDEFSTOR_Result nested_value(St * s, unsigned at,
   return rc;
 }
 
-/* Column @p column of the statement's current row into @p out, @p at moved
- * past what it read. */
+/* The query column of @p slot in the statement's current row, into @p out. */
 static GDEFSTOR_Result nested_cell(const GDEFSTOR_Allocator * alloc, St * s,
-    unsigned * at, const GDEFSSQL_NestedSlot * slot,
-    GDEFSTOR_ModelNestedValue * out) {
+    const GDEFSSQL_NestedSlot * slot, GDEFSTOR_ModelNestedValue * out) {
   GDEFSTOR_Value v;
   const uint8_t * p = NULL;
   size_t len = 0;
   int nul = 0;
-  GDEFSTOR_Result rc = nested_value(s, *at, slot, &v);
-  *at += 1;
+  GDEFSTOR_Result rc =
+      nested_value(s, GDEFSSQL_NESTED_FIXED + slot->value_at, slot, &v);
   if (rc == GDEFSTOR_OK) {
     /* Copied now: reading another column may move the bytes. */
     out->value = v;
@@ -2646,7 +2643,8 @@ static GDEFSTOR_Result nested_cell(const GDEFSTOR_Allocator * alloc, St * s,
   }
   if (slot->language) {
     if (rc == GDEFSTOR_OK) {
-      rc = gdefssql_st_bytes(s, *at, GDEFSSQL_DATUM_TEXT, &p, &len, &nul);
+      rc = gdefssql_st_bytes(s, GDEFSSQL_NESTED_FIXED + slot->language_at,
+          GDEFSSQL_DATUM_TEXT, &p, &len, &nul);
     }
     if (rc == GDEFSTOR_OK && !nul && len != 0 && out->value.type != 0) {
       out->language = dup(alloc, p, len);
@@ -2655,11 +2653,11 @@ static GDEFSTOR_Result nested_cell(const GDEFSTOR_Allocator * alloc, St * s,
       }
       out->language_len = len;
     }
-    *at += 1;
   }
   if (slot->personal) {
     if (rc == GDEFSTOR_OK) {
-      rc = gdefssql_st_bytes(s, *at, GDEFSSQL_DATUM_TEXT, &p, &len, &nul);
+      rc = gdefssql_st_bytes(s, GDEFSSQL_NESTED_FIXED + slot->subject_at,
+          GDEFSSQL_DATUM_TEXT, &p, &len, &nul);
     }
     if (rc == GDEFSTOR_OK && !nul && out->value.type != 0) {
       out->value.subject = (const uint8_t *)dup(alloc, p, len);
@@ -2668,7 +2666,6 @@ static GDEFSTOR_Result nested_cell(const GDEFSTOR_Allocator * alloc, St * s,
       }
       out->value.subject_len = len;
     }
-    *at += 1;
   }
   return rc;
 }
@@ -2683,7 +2680,6 @@ static GDEFSTOR_Result nested_row(const GDEFSTOR_Allocator * alloc, St * s,
   int64_t total = 0;
   int nul = 0;
   size_t k;
-  unsigned at = NESTED_VALUES;
   GDEFSTOR_Result rc;
   memset(&row, 0, sizeof row);
   rc = gdefssql_st_int(s, NESTED_POS, &v, NULL);
@@ -2749,7 +2745,11 @@ static GDEFSTOR_Result nested_row(const GDEFSTOR_Allocator * alloc, St * s,
   out->rows[out->count] = row;
   out->count += 1;
   for (k = 0; rc == GDEFSTOR_OK && k < out->column_count; k++) {
-    rc = nested_cell(alloc, s, &at, &slots[k], &row.values[k]);
+    /* A column of another list's rows is absent from this one, whatever the
+     * result column holds. */
+    if (slots[k].home == row.node) {
+      rc = nested_cell(alloc, s, &slots[k], &row.values[k]);
+    }
   }
   return rc;
 }
@@ -2826,6 +2826,66 @@ static GDEFSTOR_Result m_nested_query(void * ctx, const char * tenant,
             : gcu_allocator_default(),
         out);
   }
+  return rc;
+}
+
+/* A check of a nested query inside the write @p txn: compiled as a run
+ * compiles it, without the copies (which a compiler over a limit drops), and
+ * prepared, so a limit the engine finds at prepare is the same answer. */
+static GDEFSTOR_Result m_nested_check(void * ctx, void * txn,
+    const GDEFSTOR_ModelNestedPlan * plan) {
+  Txn * x = (Txn *)txn;
+  Back * b = (Back *)ctx;
+  Cx * c;
+  GDEFSSQL_NestedSlot * slots = NULL;
+  uint32_t * tnos;
+  size_t i;
+  Sb sb;
+  St s;
+  int failed;
+  GDEFSTOR_Result rc = GDEFSTOR_OK;
+  if (x == NULL || plan == NULL || plan->query == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  c = &x->cx;
+  tnos = (uint32_t *)gdefssql_mem0(b->alloc,
+      (plan->type_count + 1) * sizeof *tnos);
+  if (tnos == NULL) {
+    return GDEFSTOR_ERR_OOM;
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < plan->type_count; i++) {
+    rc = tno_of(c, plan->types[i], &tnos[i]);
+  }
+  sb_open(&sb, c);
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefssql_compile_nested(&b->d, c->qual, plan, tnos, plan->type_count,
+        NULL, &sb, &slots);
+  }
+  if (rc == GDEFSTOR_OK) {
+    /* A refused prepare may end the engine's transaction: in a savepoint of
+     * its own it does not. */
+    failed = c->failed;
+    rc = txn_sql(c, b->check_set);
+    if (rc == GDEFSTOR_OK) {
+      GDEFSTOR_Result undone;
+      rc = gdefssql_st_open(c, &sb, &s);
+      if (rc == GDEFSTOR_OK) {
+        gdefssql_st_close(&s);
+      }
+      undone = txn_sql(c, b->check_undo);
+      if (undone == GDEFSTOR_OK) {
+        undone = txn_sql(c, b->check_drop);
+      }
+      if (undone != GDEFSTOR_OK) {
+        rc = undone;
+      } else if (rc == GDEFSTOR_ERR_LIMIT) {
+        c->failed = failed;
+      }
+    }
+  }
+  gcu_allocator_free(sb.alloc, slots);
+  gdefssql_sb_free(&sb);
+  gcu_allocator_free(b->alloc, tnos);
   return rc;
 }
 
@@ -5154,6 +5214,95 @@ static GDEFSTOR_Result m_counter_get(void * ctx, const char * tenant,
   return rc;
 }
 
+/* The `last` of the counters @p names[at, at + n) of @p kind, in one
+ * statement, into @p out_values, which is left 0 for one with no row. */
+static GDEFSTOR_Result seq_read_many(Cx * c, int kind,
+    const char * const * names, const size_t * name_lens, size_t n,
+    uint64_t * out_values) {
+  Sb sb;
+  St s;
+  GDEFSSQL_Datum k = dint(kind);
+  GDEFSTOR_Result rc;
+  size_t i;
+  int row = 0;
+  sb_open(&sb, c);
+  gdefssql_sb_kw(&sb, "SELECT ");
+  gdefssql_sb_col(&sb, "a0", "name");
+  gdefssql_sb_kw(&sb, ", ");
+  gdefssql_sb_col(&sb, "a0", "last");
+  from(&sb, "dss_seq");
+  where_eq(&sb, " WHERE ", "kind", &k);
+  gdefssql_sb_kw(&sb, " AND ");
+  gdefssql_sb_col(&sb, "a0", "name");
+  gdefssql_sb_kw(&sb, " IN (");
+  for (i = 0; i < n; i++) {
+    GDEFSSQL_Datum d = dbytes(GDEFSSQL_DATUM_TEXT, names[i], name_lens[i]);
+    if (i != 0) {
+      gdefssql_sb_kw(&sb, ", ");
+    }
+    gdefssql_sb_param(&sb, &d);
+  }
+  gdefssql_sb_kw(&sb, ")");
+  rc = gdefssql_st_open(c, &sb, &s);
+  while (rc == GDEFSTOR_OK) {
+    const uint8_t * p = NULL;
+    size_t len = 0;
+    int nul = 0;
+    int64_t last = 0;
+    rc = gdefssql_st_step(&s, &row);
+    if (rc != GDEFSTOR_OK || !row) {
+      break;
+    }
+    rc = gdefssql_st_int(&s, 1, &last, NULL);
+    if (rc == GDEFSTOR_OK) {
+      /* Read after the number: a later column may move these bytes. */
+      rc = gdefssql_st_bytes(&s, 0, GDEFSSQL_DATUM_TEXT, &p, &len, &nul);
+    }
+    if (rc == GDEFSTOR_OK && (nul || last < 0)) {
+      rc = GDEFSTOR_ERR_CORRUPT;
+    }
+    for (i = 0; rc == GDEFSTOR_OK && i < n; i++) {
+      if (same(names[i], name_lens[i], (const char *)p, len)) {
+        out_values[i] = (uint64_t)last;
+      }
+    }
+  }
+  gdefssql_st_close(&s);
+  gdefssql_sb_free(&sb);
+  return rc;
+}
+
+/* Names in one statement, within what a dialect may bind. */
+enum { COUNTERS_PER_STATEMENT = 500 };
+
+static GDEFSTOR_Result m_counter_get_many(void * ctx, const char * tenant,
+    size_t tenant_len, int kind, const char * const * names,
+    const size_t * name_lens, size_t count, uint64_t * out_values) {
+  Back * b = (Back *)ctx;
+  Rd r;
+  size_t at;
+  size_t per = COUNTERS_PER_STATEMENT;
+  GDEFSTOR_Result rc;
+  if (names == NULL || name_lens == NULL || out_values == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  if (b->d.max_binds != 0 && per > b->d.max_binds - 1) {
+    per = b->d.max_binds - 1;
+  }
+  rc = rd_open(b, NULL, tenant, tenant_len, &r);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  if (!r.empty) {
+    for (at = 0; rc == GDEFSTOR_OK && at < count; at += per) {
+      rc = seq_read_many(r.c, kind, names + at, name_lens + at,
+          count - at < per ? count - at : per, out_values + at);
+    }
+    rc = rd_close(&r, rc);
+  }
+  return rc;
+}
+
 static GDEFSTOR_Result m_record_put(void * ctx, void * txn,
     const GDEFSTOR_ModelRecord * r) {
   Txn * x = (Txn *)txn;
@@ -6056,7 +6205,23 @@ static void m_destroy(void * ctx) {
   }
   gcu_allocator_free(b->alloc, b->sp_set);
   gcu_allocator_free(b->alloc, b->sp_undo);
+  gcu_allocator_free(b->alloc, b->check_set);
+  gcu_allocator_free(b->alloc, b->check_undo);
+  gcu_allocator_free(b->alloc, b->check_drop);
   gcu_allocator_free(b->alloc, b);
+}
+
+/* "<verb> <name>" in the dialect's quoting; NULL when out of memory. */
+static char * savepoint_sql(const Back * b, const char * verb,
+    const char * name) {
+  Sb sb;
+  char * out;
+  gdefssql_sb_init(&sb, b->alloc, &b->d, NULL);
+  gdefssql_sb_kw(&sb, verb);
+  gdefssql_sb_ident(&sb, name);
+  out = sb.rc == GDEFSTOR_OK ? dup(b->alloc, sb.text, sb.len) : NULL;
+  gdefssql_sb_free(&sb);
+  return out;
 }
 
 GDEFSSQL_Result gdefssql_model_backend(const GDEFSSQL_Dialect * dialect,
@@ -6087,25 +6252,21 @@ GDEFSSQL_Result gdefssql_model_backend(const GDEFSSQL_Dialect * dialect,
   b->alloc = alloc;
   b->d = *dialect;
   b->x = *executor;
-  {
-    /* The write's savepoint statements, built once (Back::sp_set). */
-    Sb sb;
-    gdefssql_sb_init(&sb, alloc, &b->d, NULL);
-    gdefssql_sb_kw(&sb, "SAVEPOINT ");
-    gdefssql_sb_ident(&sb, "dss_w");
-    b->sp_set = sb.rc == GDEFSTOR_OK ? dup(alloc, sb.text, sb.len) : NULL;
-    gdefssql_sb_free(&sb);
-    gdefssql_sb_init(&sb, alloc, &b->d, NULL);
-    gdefssql_sb_kw(&sb, "ROLLBACK TO SAVEPOINT ");
-    gdefssql_sb_ident(&sb, "dss_w");
-    b->sp_undo = sb.rc == GDEFSTOR_OK ? dup(alloc, sb.text, sb.len) : NULL;
-    gdefssql_sb_free(&sb);
-    if (b->sp_set == NULL || b->sp_undo == NULL) {
-      gcu_allocator_free(alloc, b->sp_set);
-      gcu_allocator_free(alloc, b->sp_undo);
-      gcu_allocator_free(alloc, b);
-      return GDEFSSQL_ERR_OOM;
-    }
+  /* The savepoint statements, built once (Back::sp_set, Back::check_set). */
+  b->sp_set = savepoint_sql(b, "SAVEPOINT ", "dss_w");
+  b->sp_undo = savepoint_sql(b, "ROLLBACK TO SAVEPOINT ", "dss_w");
+  b->check_set = savepoint_sql(b, "SAVEPOINT ", "dss_c");
+  b->check_undo = savepoint_sql(b, "ROLLBACK TO SAVEPOINT ", "dss_c");
+  b->check_drop = savepoint_sql(b, "RELEASE SAVEPOINT ", "dss_c");
+  if (b->sp_set == NULL || b->sp_undo == NULL || b->check_set == NULL ||
+      b->check_undo == NULL || b->check_drop == NULL) {
+    gcu_allocator_free(alloc, b->sp_set);
+    gcu_allocator_free(alloc, b->sp_undo);
+    gcu_allocator_free(alloc, b->check_set);
+    gcu_allocator_free(alloc, b->check_undo);
+    gcu_allocator_free(alloc, b->check_drop);
+    gcu_allocator_free(alloc, b);
+    return GDEFSSQL_ERR_OOM;
   }
   memset(out, 0, sizeof *out);
   out->size = sizeof *out;
@@ -6131,6 +6292,7 @@ GDEFSSQL_Result gdefssql_model_backend(const GDEFSSQL_Dialect * dialect,
   out->query = m_query;
   out->nested_ctx = b;
   out->nested_query = m_nested_query;
+  out->nested_check = m_nested_check;
   out->rebuild = m_rebuild;
   out->dump = m_dump;
   out->index_ctx = b;
@@ -6146,6 +6308,7 @@ GDEFSSQL_Result gdefssql_model_backend(const GDEFSSQL_Dialect * dialect,
   out->record_list = m_record_list;
   out->counter_next = m_counter_next;
   out->counter_get = m_counter_get;
+  out->counter_get_many = m_counter_get_many;
   out->outbox_insert = m_outbox_insert;
   out->outbox_claim = m_outbox_claim;
   out->outbox_delete = m_outbox_delete;

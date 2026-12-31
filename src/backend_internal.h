@@ -62,6 +62,10 @@ typedef struct GDEFSSQL_Back {
    * allocation to undo the write. */
   char * sp_set;
   char * sp_undo;
+  /* The savepoint around a nested check's prepare (m_nested_check). */
+  char * check_set;
+  char * check_undo;
+  char * check_drop;
 } GDEFSSQL_Back;
 
 /* A connection in use. */

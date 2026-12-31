@@ -141,7 +141,9 @@ typedef struct GDEFSSQL_Dialect {
   /** Parameters in one statement: at least 999 (SQLite's oldest limit), so
    * that any single operand of the port's form fits. */
   size_t max_binds;
-  size_t max_columns;         ///< Columns in one table. At least 16.
+  /** Columns in one table, and result columns of one nested statement. At
+   * least 16. */
+  size_t max_columns;
   const char * begin_read;    ///< Starts a read transaction: one snapshot.
   const char * begin_write;   ///< Starts the tenant's write transaction.
   const char * commit;        ///< Commits either.
@@ -233,6 +235,13 @@ typedef struct GDEFSSQL_Dialect {
    * (SQLite). No byte of `[a-z0-9_]`.
    */
   const char * index_nulls_first;
+
+  /* ---- nested statements ------------------------------------------------- */
+
+  /** The most bytes of one nested query's statement text: 0 for no limit. A
+   * longer one is refused with ::GDEFSTOR_ERR_LIMIT, after the compiler has
+   * tried it without saved language copies. */
+  size_t max_statement;
 } GDEFSSQL_Dialect;
 
 /**

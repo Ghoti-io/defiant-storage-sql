@@ -102,6 +102,7 @@ inline GDEFSSQL_Dialect StdDialect() {
   d.max_binds = 32766;
   d.max_columns = 2000;
   d.max_joins = 64;
+  d.max_statement = 262144;
   d.begin_read = "BEGIN";
   d.begin_write = "BEGIN IMMEDIATE";
   d.commit = "COMMIT";
@@ -142,6 +143,7 @@ inline GDEFSSQL_Dialect FakeDialect() {
   d.lateral_joins = 1;
   d.exists_fence = " OFFSET 0";
   d.max_joins = 0;
+  d.max_statement = 262144;
   d.begin_read = "START TRANSACTION READ ONLY";
   d.begin_write = "START TRANSACTION READ WRITE";
   d.commit = "COMMIT WORK";
@@ -267,7 +269,7 @@ inline const std::set<std::string> & Keywords() {
       "OFFSET", "COUNT", "INSERT", "INTO", "VALUES", "UPDATE", "SET",
       "DELETE", "CREATE", "TABLE", "IF", "INDEX", "UNIQUE", "PRIMARY", "KEY",
       "ALTER", "ADD", "COLUMN", "RETURNING", "CONFLICT", "DO", "EXCLUDED",
-      "DUPLICATE", "CONCURRENTLY", "SCHEMA", "DROP", "SAVEPOINT", "ROLLBACK",
+      "DUPLICATE", "CONCURRENTLY", "SCHEMA", "DROP", "SAVEPOINT", "ROLLBACK", "RELEASE",
       "TO", "COALESCE", "NULLIF", "UNION", "ALL", "CASE", "WHEN", "THEN",
       "ELSE", "END", "CROSS", "LATERAL", "DISTINCT"};
   return k;
@@ -287,7 +289,7 @@ inline bool KnownIdent(const std::string & s) {
       "last_seq", "subject",
       "secret", "fld", "mac", "kid", "norm",
       /* story S6a */
-      "dss_record", "dss_seq", "dss_outbox", "dss_outbox_id", "dss_w", "ns",
+      "dss_record", "dss_seq", "dss_outbox", "dss_outbox_id", "dss_w", "dss_c", "ns",
       "rkey", "last", "kept", "stream", "fmt", "lease", "fails", "parked",
       /* story S6a2 */
       "lang", "langs", "srclang", "srev",
@@ -557,7 +559,7 @@ struct Select {
 
 struct Stmt {
   enum K { CREATE_TABLE, CREATE_INDEX, ADD_COLUMN, INSERT, UPDATE, DELETE,
-      SELECT, CREATE_SCHEMA, DROP_INDEX, SAVEPOINT, ROLLBACK_TO };
+      SELECT, CREATE_SCHEMA, DROP_INDEX, SAVEPOINT, ROLLBACK_TO, RELEASE };
   K k = SELECT;
   std::string table;
   std::string index;
@@ -641,6 +643,10 @@ class Parser {
       }
     } else if (Kw("SAVEPOINT")) {
       s.k = Stmt::SAVEPOINT;
+      s.index = Id();
+    } else if (Kw("RELEASE")) {
+      Want("SAVEPOINT");
+      s.k = Stmt::RELEASE;
       s.index = Id();
     } else if (Kw("ROLLBACK")) {
       Want("TO");
@@ -1791,6 +1797,7 @@ struct Engine {
       return RunSelect(cx, *s.select, fr);
     case Stmt::SAVEPOINT:
     case Stmt::ROLLBACK_TO:
+    case Stmt::RELEASE:
       throw std::runtime_error("a savepoint is run by exec, never prepared");
     }
     return res;
@@ -1908,7 +1915,8 @@ inline GDEFSTOR_Result X_exec(void * ctx, void * conn, const char * sql,
       throw std::runtime_error("exec of a statement with parameters");
     }
     Stmt s = Parser(lx, c->qual).Statement();
-    if (s.k == Stmt::SAVEPOINT || s.k == Stmt::ROLLBACK_TO) {
+    if (s.k == Stmt::SAVEPOINT || s.k == Stmt::ROLLBACK_TO ||
+        s.k == Stmt::RELEASE) {
       /* A savepoint is a copy of the write's state; rolling back to it puts
        * that copy back and keeps the savepoint, as SQL does. */
       if (!c->in_txn || !c->write) {
@@ -1921,7 +1929,11 @@ inline GDEFSTOR_Result X_exec(void * ctx, void * conn, const char * sql,
         if (sv == c->saves.end()) {
           throw std::runtime_error("no such savepoint: " + text);
         }
-        c->work = sv->second;
+        if (s.k == Stmt::RELEASE) {
+          c->saves.erase(sv);
+        } else {
+          c->work = sv->second;
+        }
       }
       return GDEFSTOR_OK;
     }

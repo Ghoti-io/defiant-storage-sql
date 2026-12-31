@@ -80,7 +80,16 @@ typedef struct Nc {
   Inst * all;                   /* every instance, for release */
   Inst * scope;                 /* the path predicate's */
   size_t tables;                /* joined so far by the SELECT being written */
+  /* The statement's value columns: the SQL type of each, and for the branch
+   * being written the query column and part that fill it (column * 4 + part,
+   * plus 1; 0 for none). */
+  int * out_types;
+  size_t * out_owner;
+  size_t nouts;
 } Nc;
+
+/* What a value column holds of a query column. */
+enum { PART_VALUE, PART_LANGUAGE, PART_SUBJECT };
 
 /* A join being written. */
 typedef struct Join {
@@ -2660,49 +2669,116 @@ static void test_value(Nc * c, const GDEFSTOR_NestedColumn * column,
   kw(c, " END");
 }
 
+/* A value column of SQL type @p coltype that no column of list @p bit has
+ * taken: two columns of one list's rows are both read there, two of different
+ * lists' are not. A column is shared only between values of one SQL type. */
+static unsigned place(Nc * c, uint64_t * taken, int coltype, size_t bit) {
+  const char * want = c->q.d->type_names[coltype];
+  size_t j;
+  for (j = 0; j < c->nouts; j++) {
+    if ((taken[j] & ((uint64_t)1 << bit)) == 0 &&
+        strcmp(c->q.d->type_names[c->out_types[j]], want) == 0) {
+      break;
+    }
+  }
+  if (j == c->nouts) {
+    c->out_types[c->nouts++] = coltype;
+  }
+  taken[j] |= (uint64_t)1 << bit;
+  return (unsigned)j;
+}
+
+/* Give each query column its value columns. */
+static void pack_columns(Nc * c, GDEFSSQL_NestedSlot * slots) {
+  const GDEFSTOR_Allocator * alloc = c->q.sb->alloc;
+  const size_t cap = c->nq->column_count * 3 + 1;
+  uint64_t * taken = (uint64_t *)gdefssql_mem0(alloc, cap * sizeof *taken);
+  size_t i;
+  c->out_types = (int *)gdefssql_mem0(alloc, cap * sizeof *c->out_types);
+  c->out_owner = (size_t *)gdefssql_mem0(alloc, cap * sizeof *c->out_owner);
+  if (taken == NULL || c->out_types == NULL || c->out_owner == NULL) {
+    refuse(c, GDEFSTOR_ERR_OOM);
+  }
+  for (i = 0; i < c->nq->column_count && !failed(c); i++) {
+    GDEFSSQL_NestedSlot * slot = &slots[i];
+    size_t bit = 0;
+    size_t n;
+    slot->home = home_of(c, c->nq->columns[i].operand.node);
+    if (slot->home == SIZE_MAX) {
+      refuse(c, GDEFSTOR_ERR_INVALID);
+      break;
+    }
+    /* The listed nodes are at most the base and MAX_LISTS. */
+    for (n = 1; n <= slot->home; n++) {
+      bit += is_listed(c, n) ? 1 : 0;
+    }
+    if (bit >= 64) {
+      refuse(c, GDEFSTOR_ERR_LIMIT);
+      break;
+    }
+    slot->value_at = place(c, taken,
+        gdefssql_value_coltype(slot->type, slot->personal), bit);
+    if (slot->language) {
+      slot->language_at = place(c, taken, GDEFSSQL_COL_TEXT, bit);
+    }
+    if (slot->personal) {
+      slot->subject_at = place(c, taken, GDEFSSQL_COL_TEXT, bit);
+    }
+  }
+  gcu_allocator_free(alloc, taken);
+  if (!failed(c) && GDEFSSQL_NESTED_FIXED + c->nouts > c->q.d->max_columns) {
+    refuse(c, GDEFSTOR_ERR_LIMIT);
+  }
+}
+
 /* The value columns of a row of listed node @p node (SIZE_MAX: none), @p at
  * the instance of each node it reads. */
 static void value_columns(Nc * c, size_t node, const Inst * const * at,
     const GDEFSSQL_NestedSlot * slots) {
   size_t i;
-  for (i = 0; i < c->nq->column_count && !failed(c); i++) {
-    const GDEFSTOR_NestedColumn * column = &c->nq->columns[i];
-    const GDEFSTOR_QueryOperand * o = &column->operand;
-    const GDEFSSQL_NestedSlot * slot = &slots[i];
-    const int coltype = gdefssql_value_coltype(slot->type, slot->personal);
+  size_t j;
+  if (failed(c)) {
+    return;
+  }
+  memset(c->out_owner, 0, c->nouts * sizeof *c->out_owner);
+  for (i = 0; node != SIZE_MAX && i < c->nq->column_count; i++) {
+    if (slots[i].home != node) {
+      continue;
+    }
+    c->out_owner[slots[i].value_at] = i * 4 + PART_VALUE + 1;
+    if (slots[i].language) {
+      c->out_owner[slots[i].language_at] = i * 4 + PART_LANGUAGE + 1;
+    }
+    if (slots[i].personal) {
+      c->out_owner[slots[i].subject_at] = i * 4 + PART_SUBJECT + 1;
+    }
+  }
+  for (j = 0; j < c->nouts && !failed(c); j++) {
+    const GDEFSTOR_NestedColumn * column = NULL;
+    const GDEFSTOR_QueryOperand * o = NULL;
     const Inst * in = NULL;
-    if (node != SIZE_MAX && home_of(c, o->node) == node) {
+    size_t part = 0;
+    if (c->out_owner[j] != 0) {
+      column = &c->nq->columns[(c->out_owner[j] - 1) / 4];
+      part = (c->out_owner[j] - 1) % 4;
+      o = &column->operand;
       in = at[o->node];
     }
     kw(c, ", ");
     if (in == NULL) {
-      null_as(c, coltype);
+      null_as(c, c->out_types[j]);
+    } else if (part == PART_LANGUAGE) {
+      field_of(c, in, o->field, o->field_len, READ_LANGUAGE,
+          GDEFSSQL_COL_TEXT);
+    } else if (part == PART_SUBJECT) {
+      field_of(c, in, o->field, o->field_len, READ_SUBJECT,
+          GDEFSSQL_COL_TEXT);
     } else if (o->kind == 0) {
       test_value(c, column, in);
     } else {
       operand_value(c, in, o, 0);
     }
-    as_numbered(c, "v", i);
-    if (slot->language) {
-      kw(c, ", ");
-      if (in == NULL) {
-        null_as(c, GDEFSSQL_COL_TEXT);
-      } else {
-        field_of(c, in, o->field, o->field_len, READ_LANGUAGE,
-            GDEFSSQL_COL_TEXT);
-      }
-      as_numbered(c, "g", i);
-    }
-    if (slot->personal) {
-      kw(c, ", ");
-      if (in == NULL) {
-        null_as(c, GDEFSSQL_COL_TEXT);
-      } else {
-        field_of(c, in, o->field, o->field_len, READ_SUBJECT,
-            GDEFSSQL_COL_TEXT);
-      }
-      as_numbered(c, "s", i);
-    }
+    as_numbered(c, "v", j);
   }
 }
 
@@ -2938,11 +3014,18 @@ static GDEFSTOR_Result compile_nested_once(const GDEFSSQL_Dialect * d,
     column_slot(&c, &plan->query->columns[i], &slots[i]);
   }
   if (!failed(&c)) {
+    pack_columns(&c, slots);
+  }
+  if (!failed(&c)) {
     statement(&c, slots);
   }
   inst_release(&c);
+  gcu_allocator_free(sb->alloc, c.out_types);
+  gcu_allocator_free(sb->alloc, c.out_owner);
   rc = sb->rc != GDEFSTOR_OK ? sb->rc : c.q.rc;
-  if (rc == GDEFSTOR_OK && sb->nbinds > d->max_binds) {
+  if (rc == GDEFSTOR_OK && (sb->nbinds > d->max_binds ||
+                               (d->max_statement != 0 &&
+                                   sb->len > d->max_statement))) {
     rc = GDEFSTOR_ERR_LIMIT;
   }
   if (rc == GDEFSTOR_OK && out_slots != NULL) {
@@ -2959,8 +3042,8 @@ GDEFSTOR_Result gdefssql_compile_nested(const GDEFSSQL_Dialect * d,
     GDEFSSQL_Sb * sb, GDEFSSQL_NestedSlot ** out_slots) {
   GDEFSTOR_Result rc = compile_nested_once(d, qual, plan, tnos, ntnos, copies,
       1, sb, out_slots);
-  /* A copy's parameters, a seek's second binding of its constants and a walk
-   * of a sort key's index must never refuse a statement the current tables
+  /* A copy's parameters and text, a seek's second binding of its constants and
+   * a walk of a sort key's index must never refuse a statement the current tables
    * answer. Seeks and the walk need no copy: a query with no language has
    * them too. */
   if (rc == GDEFSTOR_ERR_LIMIT) {
