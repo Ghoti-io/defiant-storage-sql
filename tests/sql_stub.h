@@ -102,7 +102,7 @@ inline GDEFSSQL_Dialect StdDialect() {
   d.max_binds = 32766;
   d.max_columns = 2000;
   d.max_joins = 64;
-  d.max_statement = 262144;
+  d.max_statement = 307200;
   d.begin_read = "BEGIN";
   d.begin_write = "BEGIN IMMEDIATE";
   d.commit = "COMMIT";
@@ -143,7 +143,7 @@ inline GDEFSSQL_Dialect FakeDialect() {
   d.lateral_joins = 1;
   d.exists_fence = " OFFSET 0";
   d.max_joins = 0;
-  d.max_statement = 262144;
+  d.max_statement = 307200;
   d.begin_read = "START TRANSACTION READ ONLY";
   d.begin_write = "START TRANSACTION READ WRITE";
   d.commit = "COMMIT WORK";
